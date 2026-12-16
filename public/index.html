@@ -85,11 +85,13 @@
         <button type="submit" id="totp-login-btn" class="btn-primary">Sign In with Authenticator</button>
       </form>
 
-      <!-- OAuth Providers -->
-      <div class="oauth-divider"><span>or continue with</span></div>
-      <div class="oauth-row">
-        <a href="/api/auth/oauth/google" class="btn-secondary oauth-btn">🔵 Google</a>
-        <a href="/api/auth/oauth/yahoo" class="btn-secondary oauth-btn">🟣 Yahoo</a>
+      <!-- OAuth Providers (shown only when configured) -->
+      <div id="oauth-section" class="hidden">
+        <div class="oauth-divider"><span>or continue with</span></div>
+        <div class="oauth-row">
+          <a id="oauth-google-btn" href="/api/auth/oauth/google" class="btn-secondary oauth-btn hidden">🔵 Google</a>
+          <a id="oauth-yahoo-btn" href="/api/auth/oauth/yahoo" class="btn-secondary oauth-btn hidden">🟣 Yahoo</a>
+        </div>
       </div>
 
       <!-- Step 2: OTP + Profile -->

@@ -112,8 +112,10 @@
 
     try {
       const health = await api('/api/health');
-      if (!health.twilioConfigured && !health.smtpConfigured && !health.devBypass) {
-        $('twilio-warning').classList.remove('hidden');
+      if (health.googleOAuth || health.yahooOAuth) {
+        $('oauth-section').classList.remove('hidden');
+        if (health.googleOAuth) $('oauth-google-btn').classList.remove('hidden');
+        if (health.yahooOAuth) $('oauth-yahoo-btn').classList.remove('hidden');
       }
     } catch { /* ignore */ }
 
