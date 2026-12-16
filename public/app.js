@@ -126,6 +126,11 @@
 
     try {
       const health = await api('/api/health');
+      const emailTab = document.querySelector('#auth-method-tabs [data-method="email"]');
+      const phoneTab = document.querySelector('#auth-method-tabs [data-method="phone"]');
+      if (emailTab) emailTab.classList.toggle('hidden', !health.smtpConfigured && !health.devBypass);
+      if (phoneTab) phoneTab.classList.toggle('hidden', !health.twilioConfigured && !health.textbeltConfigured && !health.devBypass);
+
       if (health.googleOAuth || health.yahooOAuth) {
         $('oauth-section').classList.remove('hidden');
         if (health.googleOAuth) $('oauth-google-btn').classList.remove('hidden');

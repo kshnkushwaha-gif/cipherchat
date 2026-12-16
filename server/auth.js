@@ -345,8 +345,11 @@ function loginWithPassword({ identifier, password, publicKey }) {
     ? db.prepare('SELECT * FROM users WHERE email = ?').get(email)
     : db.prepare('SELECT * FROM users WHERE phone = ?').get(phone);
 
-  if (!user || !user.password_hash || !verifyPasswordHash(String(password || ''), user.password_hash)) {
-    throw Object.assign(new Error('Invalid email/phone or password.'), { status: 401 });
+  if (!user) {
+    throw Object.assign(new Error('Account not found. Please switch to "Create Account" to register.'), { status: 404 });
+  }
+  if (!user.password_hash || !verifyPasswordHash(String(password || ''), user.password_hash)) {
+    throw Object.assign(new Error('Incorrect password.'), { status: 401 });
   }
   return upsertUser({
     phone: user.phone,
