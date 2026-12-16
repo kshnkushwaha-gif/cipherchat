@@ -6,11 +6,6 @@ services:
     buildCommand: npm install
     startCommand: npm start
     healthCheckPath: /api/health
-    # To persist SQLite & encrypted uploads across deploys, switch plan to 'starter' and uncomment:
-    # disk:
-    #   name: cipherchat-data
-    #   mountPath: /var/data
-    #   sizeGB: 1
     envVars:
       - key: NODE_VERSION
         value: 24.12.0
@@ -19,34 +14,34 @@ services:
       - key: DEV_OTP_BYPASS
         value: "true"
       - key: BASE_URL
-        sync: false
+        value: ""
       - key: SMTP_HOST
-        sync: false
+        value: ""
       - key: SMTP_PORT
         value: "465"
       - key: SMTP_USER
-        sync: false
+        value: ""
       - key: SMTP_PASS
-        sync: false
+        value: ""
       - key: GOOGLE_CLIENT_ID
-        sync: false
+        value: ""
       - key: GOOGLE_CLIENT_SECRET
-        sync: false
+        value: ""
       - key: YAHOO_CLIENT_ID
-        sync: false
+        value: ""
       - key: YAHOO_CLIENT_SECRET
-        sync: false
+        value: ""
       - key: TWILIO_ACCOUNT_SID
-        sync: false
+        value: ""
       - key: TWILIO_AUTH_TOKEN
-        sync: false
+        value: ""
       - key: TWILIO_VERIFY_SERVICE_SID
-        sync: false
+        value: ""
       - key: TEXTBELT_API_KEY
-        sync: false
+        value: ""
       - key: TURN_URL
-        sync: false
+        value: ""
       - key: TURN_USERNAME
-        sync: false
+        value: ""
       - key: TURN_CREDENTIAL
-        sync: false
+        value: ""
