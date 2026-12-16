@@ -650,6 +650,8 @@
         bodyHtml = `<div class="media-slot" data-file-id="${m.file_id}" data-kind="audio">🎙️ Decrypting voice note...</div>`;
       } else if (m.msg_type === 'image') {
         bodyHtml = `<div class="media-slot" data-file-id="${m.file_id}" data-kind="image">📷 Decrypting image...</div>`;
+      } else if (m.msg_type === 'video') {
+        bodyHtml = `<div class="media-slot" data-file-id="${m.file_id}" data-kind="video">🎬 Decrypting video...</div>`;
       } else {
         bodyHtml = `<div class="media-slot" data-file-id="${m.file_id}" data-kind="file">📄 Decrypting document...</div>`;
       }
@@ -746,6 +748,8 @@
         `;
       } else if (kind === 'image') {
         slot.innerHTML = `<a href="${cached.url}" download="${escapeHtml(cached.meta.name)}"><img class="msg-image" src="${cached.url}" alt="${escapeHtml(cached.meta.name)}" /></a>`;
+      } else if (kind === 'video') {
+        slot.innerHTML = `<video class="msg-image" controls src="${cached.url}"></video>`;
       } else {
         slot.innerHTML = `
           <div class="file-card">
@@ -1263,7 +1267,7 @@
     $('file-input').addEventListener('change', async (e) => {
       const file = e.target.files[0];
       if (!file) return;
-      const msgType = file.type.startsWith('image/') ? 'image' : 'file';
+      const msgType = file.type.startsWith('image/') ? 'image' : (file.type.startsWith('video/') ? 'video' : 'file');
       await sendEncryptedFile(file, msgType, file.name, file.type);
       e.target.value = '';
     });
