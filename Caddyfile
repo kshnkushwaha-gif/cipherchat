@@ -1,0 +1,4 @@
+# Replace :80 with your real domain (e.g. chat.yourdomain.com) for automatic Let's Encrypt HTTPS
+:80 {
+  reverse_proxy cipherchat:3000
+}

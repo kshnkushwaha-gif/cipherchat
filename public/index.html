@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CipherChat — End-to-End Encrypted Messaging</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- AUTH SCREEN -->
+  <div id="auth-screen" class="auth-screen">
+    <button id="auth-theme-btn" class="floating-theme-btn" title="Customize Theme & Fonts">🎨 Theme</button>
+    <div class="auth-card">
+      <div class="auth-logo">
+        <div class="logo-shield">🔒</div>
+        <h1>CipherChat</h1>
+        <p class="auth-subtitle">End-to-End Encrypted Messaging, Voice &amp; Video</p>
+      </div>
+
+      <div id="twilio-warning" class="banner-warning hidden">
+        <strong>Twilio SMS Not Configured:</strong> Add your Twilio credentials in <code>.env</code> to send real SMS OTPs (or set <code>DEV_OTP_BYPASS=true</code> for local testing).
+      </div>
+
+      <!-- Auth Method Tabs -->
+      <div class="segmented-control" id="auth-method-tabs" style="margin-bottom:14px;">
+        <button type="button" class="seg-btn active" data-method="email">✉️ Email OTP</button>
+        <button type="button" class="seg-btn" data-method="phone">📱 Phone OTP</button>
+        <button type="button" class="seg-btn" data-method="totp">🔐 Authenticator</button>
+      </div>
+
+      <!-- Step 1A: Email OTP -->
+      <form id="email-form" class="auth-form">
+        <label for="email-input">Email Address (Free OTP)</label>
+        <input id="email-input" type="email" placeholder="you@gmail.com or you@yahoo.com" required autocomplete="email" />
+        <button type="submit" id="send-email-otp-btn" class="btn-primary">Send Email Verification Code</button>
+      </form>
+
+      <!-- Step 1B: Phone Number -->
+      <form id="phone-form" class="auth-form hidden">
+        <label for="country-code">Phone Number Registration</label>
+        <div class="phone-input-row">
+          <select id="country-code" aria-label="Country code">
+            <option value="+1">🇺🇸 +1</option>
+            <option value="+91">🇮🇳 +91</option>
+            <option value="+44">🇬🇧 +44</option>
+            <option value="+61">🇦🇺 +61</option>
+            <option value="+49">🇩🇪 +49</option>
+            <option value="+33">🇫🇷 +33</option>
+            <option value="+81">🇯🇵 +81</option>
+            <option value="+55">🇧🇷 +55</option>
+            <option value="+971">🇦🇪 +971</option>
+          </select>
+          <input id="phone-number" type="tel" placeholder="415 555 2671" required autocomplete="tel" />
+        </div>
+        <button type="submit" id="send-otp-btn" class="btn-primary">Send SMS Verification Code</button>
+      </form>
+
+      <!-- Step 1C: Free TOTP Authenticator Login -->
+      <form id="totp-form" class="auth-form hidden">
+        <label for="totp-identifier">Phone # or Email Address</label>
+        <input id="totp-identifier" type="text" placeholder="+14155552671 or you@gmail.com" required />
+        <label for="totp-code">6-Digit Authenticator Code</label>
+        <input id="totp-code" type="text" inputmode="numeric" maxlength="6" placeholder="123456" required />
+        <button type="submit" id="totp-login-btn" class="btn-primary">Sign In with Authenticator</button>
+      </form>
+
+      <!-- OAuth Providers -->
+      <div class="oauth-divider"><span>or continue with</span></div>
+      <div class="oauth-row">
+        <a href="/api/auth/oauth/google" class="btn-secondary oauth-btn">🔵 Google</a>
+        <a href="/api/auth/oauth/yahoo" class="btn-secondary oauth-btn">🟣 Yahoo</a>
+      </div>
+
+      <!-- Step 2: OTP + Profile -->
+      <form id="otp-form" class="auth-form hidden">
+        <p class="otp-sent-note">Enter the 6-digit SMS code sent to <strong id="otp-target-phone"></strong></p>
+        <div id="dev-otp-hint" class="banner-info hidden"></div>
+        <label for="otp-code">Verification Code</label>
+        <input id="otp-code" type="text" inputmode="numeric" maxlength="6" placeholder="123456" required />
+        <label for="display-name">Display Name</label>
+        <input id="display-name" type="text" maxlength="40" placeholder="Your Name" />
+        <div class="auth-actions">
+          <button type="button" id="back-to-phone-btn" class="btn-secondary">Back</button>
+          <button type="submit" id="verify-otp-btn" class="btn-primary">Verify &amp; Generate Keys</button>
+        </div>
+      </form>
+
+      <div id="auth-error" class="auth-error hidden"></div>
+
+      <div class="crypto-badge">
+        <span>🛡️ ECDH P-256 + HKDF-SHA256 + AES-256-GCM</span>
+        <small>Private keys never leave your device</small>
+      </div>
+    </div>
+  </div>
+
+  <!-- MAIN APP -->
+  <div id="app-screen" class="app-shell hidden">
+    <!-- SIDEBAR -->
+    <aside class="sidebar">
+      <header class="sidebar-header">
+        <div class="user-chip" id="open-profile-btn" title="Edit Profile">
+          <div id="my-avatar" class="avatar">U</div>
+          <div class="user-chip-info">
+            <span id="my-name" class="user-chip-name">User</span>
+            <span id="my-phone" class="user-chip-phone"></span>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button id="appearance-btn" class="icon-btn" title="Themes &amp; Fonts">🎨</button>
+          <button id="new-group-btn" class="icon-btn" title="New Encrypted Group">👥</button>
+          <button id="new-chat-btn" class="icon-btn" title="Contacts &amp; New Chat">💬</button>
+          <button id="logout-btn" class="icon-btn" title="Log Out">🚪</button>
+        </div>
+      </header>
+
+      <div class="search-bar">
+        <input id="chat-search" type="search" placeholder="Search conversations..." />
+      </div>
+
+      <div id="conversation-list" class="conversation-list"></div>
+    </aside>
+
+    <!-- CHAT AREA -->
+    <main class="chat-area">
+      <!-- Empty State -->
+      <div id="empty-chat" class="empty-chat">
+        <div class="empty-chat-card">
+          <div class="empty-icon">🔐</div>
+          <h2>CipherChat Web</h2>
+          <p>Select a conversation or start a new chat by phone number.</p>
+          <p class="e2ee-note">🔒 All messages, voice notes, documents, and calls are end-to-end encrypted.</p>
+          <button id="empty-new-chat-btn" class="btn-primary">Start New Chat</button>
+        </div>
+      </div>
+
+      <!-- Active Chat -->
+      <div id="active-chat" class="active-chat hidden">
+        <header class="chat-header">
+          <div class="chat-peer-info">
+            <button id="mobile-back-btn" class="icon-btn mobile-only" title="Back">←</button>
+            <div id="peer-avatar" class="avatar">P</div>
+            <div>
+              <div class="peer-name-row">
+                <span id="peer-name" class="peer-name">Peer</span>
+                <span class="e2ee-pill" id="verify-safety-btn" title="Verify E2EE Safety Number">🔒 E2EE</span>
+              </div>
+              <div id="peer-status" class="peer-status">offline</div>
+            </div>
+          </div>
+          <div class="chat-header-actions">
+            <button id="export-wipe-btn" class="icon-btn" title="Save Locally &amp; Wipe Server Trace">💾</button>
+            <button id="voice-call-btn" class="icon-btn" title="Encrypted Voice Call">📞</button>
+            <button id="video-call-btn" class="icon-btn" title="Encrypted Video Call">📹</button>
+            <button id="safety-info-btn" class="icon-btn" title="Verify Encryption Keys">🛡️</button>
+          </div>
+        </header>
+
+        <div id="message-feed" class="message-feed"></div>
+
+        <!-- Reply Preview -->
+        <div id="reply-bar" class="reply-bar hidden">
+          <div class="reply-bar-content">
+            <span class="reply-bar-label">Replying to <strong id="reply-author"></strong></span>
+            <span id="reply-snippet" class="reply-bar-snippet"></span>
+          </div>
+          <button id="cancel-reply-btn" class="icon-btn">✕</button>
+        </div>
+
+        <!-- Emoji Picker Popover -->
+        <div id="emoji-picker" class="emoji-picker hidden">
+          <div id="emoji-tabs" class="emoji-tabs"></div>
+          <div id="emoji-grid" class="emoji-grid"></div>
+        </div>
+
+        <!-- Composer -->
+        <footer class="composer">
+          <div id="composer-normal" class="composer-row">
+            <button id="emoji-btn" class="icon-btn" title="Emoji">😊</button>
+            <button id="attach-btn" class="icon-btn" title="Send Document or Image">📎</button>
+            <input id="file-input" type="file" class="hidden" />
+            <input id="message-input" type="text" placeholder="Type an encrypted message..." autocomplete="off" />
+            <button id="record-voice-btn" class="icon-btn" title="Record Voice Note">🎙️</button>
+            <button id="send-btn" class="send-btn" title="Send">➤</button>
+          </div>
+
+          <div id="composer-recording" class="composer-row recording-row hidden">
+            <button id="cancel-record-btn" class="icon-btn danger" title="Cancel Recording">🗑️</button>
+            <div class="recording-indicator">
+              <span class="rec-dot"></span>
+              <span id="rec-timer">0:00</span>
+              <span class="rec-label">Recording encrypted voice note...</span>
+            </div>
+            <button id="send-record-btn" class="send-btn" title="Send Voice Note">➤</button>
+          </div>
+        </footer>
+      </div>
+    </main>
+  </div>
+
+  <!-- NEW CHAT / CONTACTS MODAL -->
+  <div id="new-chat-modal" class="modal hidden">
+    <div class="modal-card appearance-card">
+      <div class="modal-header">
+        <h3>👥 Contacts &amp; Encrypted Chat</h3>
+        <button class="icon-btn close-modal" data-modal="new-chat-modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <form id="lookup-form" style="display:flex;flex-direction:column;gap:8px;">
+          <label class="setting-label" for="lookup-query">Add by Phone # or Email</label>
+          <div style="display:flex;gap:8px;">
+            <input id="lookup-query" type="text" placeholder="+14155552671 or friend@gmail.com" required style="flex:1;" />
+            <input id="lookup-nickname" type="text" placeholder="Nickname (optional)" style="width:140px;" />
+          </div>
+          <div id="lookup-error" class="auth-error hidden"></div>
+          <button type="submit" class="btn-primary">Add Contact &amp; Start Chat</button>
+        </form>
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--border);">
+          <button type="button" id="import-phonebook-btn" class="btn-secondary" style="flex:1;font-size:12px;">📱 Device Phonebook</button>
+          <button type="button" id="import-cloud-btn" class="btn-secondary" style="flex:1;font-size:12px;">☁️ Import .vcf / .csv</button>
+          <button type="button" id="copy-invite-btn" class="btn-secondary" style="flex:1;font-size:12px;">🔗 Copy Invite Link</button>
+          <input id="contacts-file-input" type="file" accept=".vcf,.csv" class="hidden" />
+        </div>
+        <div id="import-status" style="font-size:12px;color:var(--accent);"></div>
+
+        <div class="setting-section">
+          <label class="setting-label">Saved Contacts</label>
+          <div id="saved-contacts-list" style="max-height:200px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SAFETY NUMBER MODAL -->
+  <div id="safety-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>🔒 Verify End-to-End Encryption</h3>
+        <button class="icon-btn close-modal" data-modal="safety-modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="safety-desc">
+          Messages and calls with <strong id="safety-peer-name"></strong> are secured with
+          <strong>ECDH P-256 + HKDF-SHA256 + AES-256-GCM</strong>. Compare this 60-digit Safety Number with your contact to verify there is no interception:
+        </p>
+        <div id="safety-number-grid" class="safety-number-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- CREATE GROUP MODAL -->
+  <div id="group-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>👥 New Encrypted Group</h3>
+        <button class="icon-btn close-modal" data-modal="group-modal">✕</button>
+      </div>
+      <form id="create-group-form" class="modal-body">
+        <label class="setting-label" for="group-name-input">Group Name</label>
+        <input id="group-name-input" type="text" maxlength="50" placeholder="e.g. Family, Project Alpha" required />
+        <label class="setting-label">Select Contacts</label>
+        <div id="group-members-checklist" style="max-height:170px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;"></div>
+        <button type="submit" class="btn-primary">Create Encrypted Group</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- APPEARANCE / THEME MODAL -->
+  <div id="appearance-modal" class="modal hidden">
+    <div class="modal-card appearance-card">
+      <div class="modal-header">
+        <h3>🎨 Appearance &amp; Typography</h3>
+        <button class="icon-btn close-modal" data-modal="appearance-modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="setting-section">
+          <label class="setting-label">Color Theme</label>
+          <div id="theme-grid" class="theme-grid">
+            <button type="button" class="theme-swatch active" data-theme="obsidian">
+              <span class="swatch-preview" style="background:linear-gradient(135deg,#0b141a 50%,#00a884 50%)"></span>
+              <span>Obsidian Emerald</span>
+            </button>
+            <button type="button" class="theme-swatch" data-theme="midnight">
+              <span class="swatch-preview" style="background:linear-gradient(135deg,#0f172a 50%,#818cf8 50%)"></span>
+              <span>Midnight Glass</span>
+            </button>
+            <button type="button" class="theme-swatch" data-theme="cyber">
+              <span class="swatch-preview" style="background:linear-gradient(135deg,#050509 50%,#06b6d4 50%)"></span>
+              <span>Cyber Neon</span>
+            </button>
+            <button type="button" class="theme-swatch" data-theme="rosegold">
+              <span class="swatch-preview" style="background:linear-gradient(135deg,#1a1016 50%,#f472b6 50%)"></span>
+              <span>Rose Quartz</span>
+            </button>
+            <button type="button" class="theme-swatch" data-theme="gold">
+              <span class="swatch-preview" style="background:linear-gradient(135deg,#141210 50%,#eab308 50%)"></span>
+              <span>Royal Gold</span>
+            </button>
+            <button type="button" class="theme-swatch" data-theme="nordic">
+              <span class="swatch-preview" style="background:linear-gradient(135deg,#f1f5f9 50%,#0d9488 50%)"></span>
+              <span>Nordic Light</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="setting-section">
+          <label class="setting-label" for="font-select">Typography / Font</label>
+          <select id="font-select">
+            <option value="'Plus Jakarta Sans', sans-serif">Plus Jakarta Sans (Modern)</option>
+            <option value="'Outfit', sans-serif">Outfit (Geometric)</option>
+            <option value="'Space Grotesk', sans-serif">Space Grotesk (Futuristic)</option>
+            <option value="'Inter', sans-serif">Inter (Classic Clean)</option>
+            <option value="'JetBrains Mono', monospace">JetBrains Mono (Cyber / Code)</option>
+          </select>
+        </div>
+
+        <div class="setting-section">
+          <label class="setting-label">Bubble Style</label>
+          <div class="segmented-control" id="bubble-style-group">
+            <button type="button" class="seg-btn active" data-bubble="rounded">Rounded</button>
+            <button type="button" class="seg-btn" data-bubble="pill">Soft Pill</button>
+            <button type="button" class="seg-btn" data-bubble="sharp">Sharp</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- PROFILE MODAL -->
+  <div id="profile-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Your Profile</h3>
+        <button class="icon-btn close-modal" data-modal="profile-modal">✕</button>
+      </div>
+      <form id="profile-form" class="modal-body">
+        <label for="profile-name-input">Display Name</label>
+        <input id="profile-name-input" type="text" maxlength="40" required />
+        <label for="profile-about-input">About</label>
+        <input id="profile-about-input" type="text" maxlength="140" />
+        <button type="submit" class="btn-primary">Save Profile</button>
+      </form>
+      <div class="modal-body" style="padding-top:0;border-top:1px solid var(--border);">
+        <div class="setting-section" style="margin-top:14px;">
+          <label class="setting-label">Zero-Cost Security &amp; Alerts</label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" id="setup-totp-btn" class="btn-secondary" style="flex:1;">🔐 Setup Authenticator App</button>
+            <button type="button" id="enable-push-btn" class="btn-secondary" style="flex:1;">🔔 Enable Push Alerts</button>
+          </div>
+          <div id="totp-setup-box" class="hidden" style="margin-top:10px;text-align:center;background:var(--bg-app);padding:12px;border-radius:12px;">
+            <p style="font-size:12px;color:var(--text-secondary);margin-bottom:8px;">Scan with Google Authenticator, Authy, or 1Password:</p>
+            <img id="totp-qr-img" src="" alt="TOTP QR" style="width:160px;height:160px;border-radius:8px;background:#fff;padding:6px;" />
+            <div style="font-size:11px;font-family:monospace;margin:6px 0;" id="totp-secret-text"></div>
+            <div style="display:flex;gap:6px;margin-top:8px;">
+              <input id="totp-verify-code" type="text" maxlength="6" placeholder="6-digit code" style="flex:1;" />
+              <button type="button" id="confirm-totp-btn" class="btn-primary">Enable</button>
+            </div>
+          </div>
+          <div id="security-status-msg" style="font-size:12px;color:var(--accent);margin-top:4px;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- INCOMING CALL MODAL -->
+  <div id="incoming-call-modal" class="modal hidden">
+    <div class="modal-card call-card">
+      <div id="incoming-call-avatar" class="avatar large">C</div>
+      <h3 id="incoming-call-name">Caller</h3>
+      <p id="incoming-call-type">Incoming Encrypted Video Call...</p>
+      <div class="call-actions">
+        <button id="decline-call-btn" class="call-btn decline">Decline</button>
+        <button id="accept-call-btn" class="call-btn accept">Accept</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ACTIVE CALL OVERLAY -->
+  <div id="active-call-overlay" class="call-overlay hidden">
+    <div class="call-top-bar">
+      <div>
+        <strong id="call-peer-name">Peer</strong>
+        <span id="call-state-label" class="call-state">Connecting...</span>
+      </div>
+      <span class="e2ee-pill">🔒 DTLS-SRTP Encrypted</span>
+    </div>
+    <div class="video-stage">
+      <video id="remote-video" autoplay playsinline></video>
+      <video id="local-video" autoplay playsinline muted></video>
+      <div id="audio-only-avatar" class="audio-call-avatar hidden">
+        <div id="call-avatar-circle" class="avatar xlarge">P</div>
+      </div>
+    </div>
+    <div class="call-controls">
+      <button id="toggle-mic-btn" class="ctrl-btn" title="Mute/Unmute">🎙️</button>
+      <button id="toggle-cam-btn" class="ctrl-btn" title="Camera On/Off">📹</button>
+      <button id="hangup-call-btn" class="ctrl-btn hangup" title="End Call">📵</button>
+    </div>
+  </div>
+
+  <script src="crypto.js"></script>
+  <script src="emoji.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
