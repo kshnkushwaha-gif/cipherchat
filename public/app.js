@@ -164,19 +164,67 @@
     localStorage.removeItem('cipherchat_token');
     state.token = null;
     state.user = null;
+    state.activePeer = null;
+    state.activeGroup = null;
     if (state.ws) state.ws.close();
+    $('profile-modal').classList.add('hidden');
     $('app-screen').classList.add('hidden');
     $('auth-screen').classList.remove('hidden');
   }
 
   // --- Auth Flow ---
   let pendingTarget = '';
-  let pendingAuthMode = 'email'; // 'email' | 'phone'
+  let pendingAuthMode = 'password'; // 'password' | 'email' | 'phone' | 'totp'
+  let passwordMode = 'login'; // 'login' | 'register'
+
+  $('pw-mode-login').addEventListener('click', () => {
+    passwordMode = 'login';
+    $('pw-mode-login').classList.add('active');
+    $('pw-mode-register').classList.remove('active');
+    $('pw-name-wrap').classList.add('hidden');
+    $('pw-submit-btn').textContent = 'Sign In Securely';
+  });
+
+  $('pw-mode-register').addEventListener('click', () => {
+    passwordMode = 'register';
+    $('pw-mode-register').classList.add('active');
+    $('pw-mode-login').classList.remove('active');
+    $('pw-name-wrap').classList.remove('hidden');
+    $('pw-submit-btn').textContent = 'Create Account & Generate Keys';
+  });
+
+  $('password-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $('auth-error').classList.add('hidden');
+    const identifier = $('pw-identifier').value.trim();
+    const password = $('pw-password').value;
+    const displayName = $('pw-name').value.trim();
+    $('pw-submit-btn').disabled = true;
+    try {
+      const keys = await CipherCrypto.getOrCreateKeys(identifier.toLowerCase());
+      const endpoint = passwordMode === 'register' ? '/api/auth/password/register' : '/api/auth/password/login';
+      const res = await api(endpoint, {
+        method: 'POST',
+        body: { identifier, password, displayName, publicKey: keys.publicKeyStr }
+      });
+      state.token = res.token;
+      state.user = res.user;
+      state.keys = keys;
+      localStorage.setItem('cipherchat_token', res.token);
+      enterApp();
+    } catch (err) {
+      $('auth-error').textContent = err.message;
+      $('auth-error').classList.remove('hidden');
+    } finally {
+      $('pw-submit-btn').disabled = false;
+    }
+  });
 
   document.querySelectorAll('#auth-method-tabs .seg-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       pendingAuthMode = btn.dataset.method;
       document.querySelectorAll('#auth-method-tabs .seg-btn').forEach(b => b.classList.toggle('active', b === btn));
+      $('password-form').classList.toggle('hidden', pendingAuthMode !== 'password');
       $('email-form').classList.toggle('hidden', pendingAuthMode !== 'email');
       $('phone-form').classList.toggle('hidden', pendingAuthMode !== 'phone');
       $('totp-form').classList.toggle('hidden', pendingAuthMode !== 'totp');
@@ -542,6 +590,16 @@
   async function openChat(peer) {
     state.activeGroup = null;
     state.activePeer = peer;
+    if (peer.id !== 'cipherbot-system' && (peer.phone || peer.email)) {
+      try {
+        const fresh = await api(`/api/users/lookup?query=${encodeURIComponent(peer.phone || peer.email)}`);
+        if (fresh.user) {
+          peer.public_key = fresh.user.public_key;
+          peer.online = fresh.user.online;
+          peer.last_seen = fresh.user.last_seen;
+        }
+      } catch { /* ignore */ }
+    }
     state.peerTyping = false;
     state.replyTo = null;
     $('reply-bar').classList.add('hidden');
@@ -1240,6 +1298,7 @@
       $('media-gallery-modal').classList.remove('hidden');
     });
     $('logout-btn').addEventListener('click', logout);
+    $('modal-logout-btn').addEventListener('click', logout);
     $('chat-search').addEventListener('input', renderConversations);
 
     $('send-btn').addEventListener('click', sendTextMessage);

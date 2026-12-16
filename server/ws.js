@@ -134,9 +134,11 @@ function setupWebSocket(server) {
           sendToUser(userId, { type: 'chat:ack', message: saved });
 
           if (isBot) {
-            const plain = await decryptFromUser(user.public_key, ciphertext, iv);
+            const freshUser = db.prepare('SELECT public_key FROM users WHERE id = ?').get(userId);
+            const userPubKey = freshUser ? freshUser.public_key : user.public_key;
+            const plain = await decryptFromUser(userPubKey, ciphertext, iv);
             const replyText = buildBotReply(msgType || 'text', plain);
-            const enc = await encryptForUser(user.public_key, replyText);
+            const enc = await encryptForUser(userPubKey, replyText);
             const botMsgId = uuidv4();
             const botAt = Date.now();
             db.prepare(`

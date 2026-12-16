@@ -16,6 +16,8 @@ const {
   sendEmailOtp,
   verifyOtpAndLogin,
   verifyEmailOtpAndLogin,
+  registerWithPassword,
+  loginWithPassword,
   upsertUser,
   getOAuthConfig,
   requireAuth
@@ -177,6 +179,24 @@ app.post('/api/auth/verify-email-otp', async (req, res) => {
   try {
     const { email, code, displayName, publicKey } = req.body;
     const result = await verifyEmailOtpAndLogin({ email, code, displayName, publicKey });
+    res.json(result);
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
+app.post('/api/auth/password/register', (req, res) => {
+  try {
+    const result = registerWithPassword(req.body);
+    res.json(result);
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
+app.post('/api/auth/password/login', (req, res) => {
+  try {
+    const result = loginWithPassword(req.body);
     res.json(result);
   } catch (err) {
     res.status(err.status || 500).json({ error: err.message });

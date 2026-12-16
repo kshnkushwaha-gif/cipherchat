@@ -176,6 +176,9 @@ const finalCols = db.prepare('PRAGMA table_info(users)').all().map(c => c.name);
 if (!finalCols.includes('totp_secret')) {
   db.exec('ALTER TABLE users ADD COLUMN totp_secret TEXT;');
 }
+if (!finalCols.includes('password_hash')) {
+  db.exec('ALTER TABLE users ADD COLUMN password_hash TEXT;');
+}
 
 const msgCols = db.prepare('PRAGMA table_info(messages)').all().map(c => c.name);
 if (!msgCols.includes('expires_at')) {

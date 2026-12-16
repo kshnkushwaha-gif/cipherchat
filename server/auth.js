@@ -133,7 +133,7 @@ async function sendOtp(phone) {
     return { mode: 'textbelt_sms', phone: normalized, quotaRemaining: tbData.quotaRemaining };
   }
 
-  if (devBypass) {
+  if (devBypass && process.env.NODE_ENV !== 'production') {
     saveOtpRow(normalized, code);
     console.log(`[DEV_OTP_BYPASS] Phone OTP for ${normalized}: ${code}`);
     return { mode: 'dev_bypass', phone: normalized, devCode: code };
@@ -167,7 +167,7 @@ async function sendEmailOtp(email) {
     return { mode: 'smtp_email', email: normalized };
   }
 
-  if (devBypass) {
+  if (devBypass && process.env.NODE_ENV !== 'production') {
     saveOtpRow(normalized, code);
     console.log(`[DEV_OTP_BYPASS] Email OTP for ${normalized}: ${code}`);
     return { mode: 'dev_bypass', email: normalized, devCode: code };
@@ -292,6 +292,71 @@ function requireAuth(req, res, next) {
   }
 }
 
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyPasswordHash(password, stored) {
+  if (!stored || !stored.includes(':')) return false;
+  const [salt, hex] = stored.split(':');
+  const derived = crypto.scryptSync(password, salt, 64);
+  const expected = Buffer.from(hex, 'hex');
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+function registerWithPassword({ identifier, password, displayName, publicKey }) {
+  const raw = String(identifier || '').trim();
+  const email = normalizeEmail(raw);
+  const phone = normalizePhone(raw);
+  if (!email && !phone) {
+    throw Object.assign(new Error('Enter a valid email address or E.164 phone number (+14155552671).'), { status: 400 });
+  }
+  if (!password || String(password).length < 6) {
+    throw Object.assign(new Error('Password must be at least 6 characters.'), { status: 400 });
+  }
+  if (!publicKey) {
+    throw Object.assign(new Error('Client E2EE public key is required.'), { status: 400 });
+  }
+
+  const existing = email
+    ? db.prepare('SELECT id FROM users WHERE email = ?').get(email)
+    : db.prepare('SELECT id FROM users WHERE phone = ?').get(phone);
+  if (existing) {
+    throw Object.assign(new Error('An account with this email or phone already exists. Please sign in instead.'), { status: 409 });
+  }
+
+  const passHash = hashPassword(String(password));
+  const res = upsertUser({ phone, email, authProvider: 'password', displayName, publicKey });
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(passHash, res.user.id);
+  return res;
+}
+
+function loginWithPassword({ identifier, password, publicKey }) {
+  const raw = String(identifier || '').trim();
+  const email = normalizeEmail(raw);
+  const phone = normalizePhone(raw);
+  if (!email && !phone) {
+    throw Object.assign(new Error('Enter a valid email address or E.164 phone number.'), { status: 400 });
+  }
+  const user = email
+    ? db.prepare('SELECT * FROM users WHERE email = ?').get(email)
+    : db.prepare('SELECT * FROM users WHERE phone = ?').get(phone);
+
+  if (!user || !user.password_hash || !verifyPasswordHash(String(password || ''), user.password_hash)) {
+    throw Object.assign(new Error('Invalid email/phone or password.'), { status: 401 });
+  }
+  return upsertUser({
+    phone: user.phone,
+    email: user.email,
+    authProvider: 'password',
+    displayName: user.display_name,
+    publicKey: publicKey || user.public_key
+  });
+}
+
 module.exports = {
   normalizePhone,
   normalizeEmail,
@@ -299,6 +364,8 @@ module.exports = {
   sendEmailOtp,
   verifyOtpAndLogin,
   verifyEmailOtpAndLogin,
+  registerWithPassword,
+  loginWithPassword,
   upsertUser,
   getOAuthConfig,
   verifyToken,

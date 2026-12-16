@@ -26,13 +26,31 @@
 
       <!-- Auth Method Tabs -->
       <div class="segmented-control" id="auth-method-tabs" style="margin-bottom:14px;">
-        <button type="button" class="seg-btn active" data-method="email">✉️ Email OTP</button>
+        <button type="button" class="seg-btn active" data-method="password">🔑 Password</button>
+        <button type="button" class="seg-btn" data-method="email">✉️ Email OTP</button>
         <button type="button" class="seg-btn" data-method="phone">📱 Phone OTP</button>
-        <button type="button" class="seg-btn" data-method="totp">🔐 Authenticator</button>
+        <button type="button" class="seg-btn" data-method="totp">🔐 TOTP</button>
       </div>
 
+      <!-- Step 1P: Secure Password Sign In / Sign Up -->
+      <form id="password-form" class="auth-form">
+        <div style="display:flex;gap:8px;margin-bottom:4px;">
+          <button type="button" id="pw-mode-login" class="seg-btn active" style="border:1px solid var(--border);">Sign In</button>
+          <button type="button" id="pw-mode-register" class="seg-btn" style="border:1px solid var(--border);">Create Account</button>
+        </div>
+        <label for="pw-identifier">Email or Phone # (+14155552671)</label>
+        <input id="pw-identifier" type="text" placeholder="you@gmail.com or +14155552671" required />
+        <label for="pw-password">Password (min 6 chars)</label>
+        <input id="pw-password" type="password" minlength="6" placeholder="••••••••" required />
+        <div id="pw-name-wrap" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
+          <label for="pw-name">Display Name</label>
+          <input id="pw-name" type="text" maxlength="40" placeholder="Your Name" />
+        </div>
+        <button type="submit" id="pw-submit-btn" class="btn-primary">Sign In Securely</button>
+      </form>
+
       <!-- Step 1A: Email OTP -->
-      <form id="email-form" class="auth-form">
+      <form id="email-form" class="auth-form hidden">
         <label for="email-input">Email Address (Free OTP)</label>
         <input id="email-input" type="email" placeholder="you@gmail.com or you@yahoo.com" required autocomplete="email" />
         <button type="submit" id="send-email-otp-btn" class="btn-primary">Send Email Verification Code</button>
@@ -402,6 +420,7 @@
             </div>
           </div>
           <div id="security-status-msg" style="font-size:12px;color:var(--accent);margin-top:4px;"></div>
+          <button type="button" id="modal-logout-btn" class="btn-secondary" style="margin-top:10px;border-color:var(--danger);color:#f87171;">🚪 Sign Out of Account</button>
         </div>
       </div>
     </div>

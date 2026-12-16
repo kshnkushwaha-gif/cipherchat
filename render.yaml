@@ -11,8 +11,10 @@ services:
         value: 24.12.0
       - key: JWT_SECRET
         generateValue: true
+      - key: NODE_ENV
+        value: production
       - key: DEV_OTP_BYPASS
-        value: "true"
+        value: "false"
       - key: BASE_URL
         value: ""
       - key: SMTP_HOST

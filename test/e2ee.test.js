@@ -112,3 +112,36 @@ test('TOTP Authenticator generates and verifies 6-digit codes', () => {
   assert.equal(verifyTotp(secret, code), true);
   assert.equal(verifyTotp(secret, '000000'), false);
 });
+
+test('CipherBot encryptForUser and decryptFromUser roundtrip matches v2 E2EE', async () => {
+  const { ensureCipherBotSeeded, encryptForUser, decryptFromUser, BOT_ID } = require('../server/bot');
+  const { db } = require('../server/db');
+  await ensureCipherBotSeeded();
+  const botRow = db.prepare('SELECT public_key FROM users WHERE id = ?').get(BOT_ID);
+  assert.ok(botRow && botRow.public_key);
+
+  const userKp = await webcrypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const userPub = JSON.stringify(await webcrypto.subtle.exportKey('jwk', userKp.publicKey));
+
+  // Encrypt as CipherBot -> decrypt as user
+  const enc = await encryptForUser(userPub, 'Hello from CipherBot!');
+  const parsed = JSON.parse(enc.ciphertext);
+  assert.equal(parsed.v, 2);
+
+  const botPubKey = await webcrypto.subtle.importKey('jwk', JSON.parse(botRow.public_key), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  const sharedBits = await webcrypto.subtle.deriveBits({ name: 'ECDH', public: botPubKey }, userKp.privateKey, 256);
+  const hkdf = await webcrypto.subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
+  const msgKey = await webcrypto.subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: Uint8Array.from(Buffer.from(parsed.s, 'base64')), info: new TextEncoder().encode('CipherChat-Ephemeral-MsgKey-v2') },
+    hkdf,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['decrypt']
+  );
+  const plainBuf = await webcrypto.subtle.decrypt({ name: 'AES-GCM', iv: Uint8Array.from(Buffer.from(enc.iv, 'base64')) }, msgKey, Uint8Array.from(Buffer.from(parsed.c, 'base64')));
+  assert.equal(new TextDecoder().decode(plainBuf), 'Hello from CipherBot!');
+
+  // Decrypt as CipherBot
+  const botDecrypted = await decryptFromUser(userPub, enc.ciphertext, enc.iv);
+  assert.equal(botDecrypted, 'Hello from CipherBot!');
+});
