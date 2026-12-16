@@ -131,6 +131,7 @@
         </div>
         <div class="header-actions">
           <button id="appearance-btn" class="icon-btn" title="Themes &amp; Fonts">🎨</button>
+          <button id="starred-btn" class="icon-btn" title="Starred Messages">⭐</button>
           <button id="new-group-btn" class="icon-btn" title="New Encrypted Group">👥</button>
           <button id="new-chat-btn" class="icon-btn" title="Contacts &amp; New Chat">💬</button>
           <button id="logout-btn" class="icon-btn" title="Log Out">🚪</button>
@@ -198,6 +199,7 @@
             <button id="in-chat-search-btn" class="icon-btn" title="Search in Chat">🔍</button>
             <button id="media-gallery-btn" class="icon-btn" title="Shared Media &amp; Docs">🖼️</button>
             <button id="export-wipe-btn" class="icon-btn" title="Save Locally &amp; Wipe Server Trace">💾</button>
+            <button id="block-peer-btn" class="icon-btn" title="Block / Unblock User">🚫</button>
             <button id="voice-call-btn" class="icon-btn" title="Encrypted Voice Call">📞</button>
             <button id="video-call-btn" class="icon-btn" title="Encrypted Video Call">📹</button>
             <button id="safety-info-btn" class="icon-btn" title="Verify Encryption Keys">🛡️</button>
@@ -242,7 +244,8 @@
             <div class="recording-indicator">
               <span class="rec-dot"></span>
               <span id="rec-timer">0:00</span>
-              <span class="rec-label">Recording encrypted voice note...</span>
+              <canvas id="rec-waveform" width="140" height="28" style="border-radius:6px;background:rgba(0,0,0,0.2);"></canvas>
+              <span class="rec-label" style="font-size:12px;">Recording...</span>
             </div>
             <button id="send-record-btn" class="send-btn" title="Send Voice Note">➤</button>
           </div>
@@ -299,6 +302,28 @@
         </p>
         <div id="safety-number-grid" class="safety-number-grid"></div>
       </div>
+    </div>
+  </div>
+
+  <!-- FORWARD MESSAGE MODAL -->
+  <div id="forward-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>↪️ Forward Encrypted Message</h3>
+        <button class="icon-btn close-modal" data-modal="forward-modal">✕</button>
+      </div>
+      <div id="forward-contacts-list" class="modal-body" style="max-height:360px;overflow-y:auto;"></div>
+    </div>
+  </div>
+
+  <!-- STARRED MESSAGES MODAL -->
+  <div id="starred-modal" class="modal hidden">
+    <div class="modal-card appearance-card">
+      <div class="modal-header">
+        <h3>⭐ Starred Messages</h3>
+        <button class="icon-btn close-modal" data-modal="starred-modal">✕</button>
+      </div>
+      <div id="starred-list" class="modal-body" style="max-height:400px;overflow-y:auto;"></div>
     </div>
   </div>
 

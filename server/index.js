@@ -25,6 +25,7 @@ const {
 const { generateBase32Secret, verifyTotp, buildOtpAuthUri } = require('./totp');
 const { getPublicVapidKey, savePushSubscription } = require('./push');
 const { ensureCipherBotSeeded, addBotToUserContacts, BOT_ID } = require('./bot');
+const { createRateLimiter } = require('./rateLimit');
 const { setupWebSocket } = require('./ws');
 
 ensureCipherBotSeeded().catch(console.error);
@@ -36,6 +37,9 @@ const { isUserOnline } = setupWebSocket(server);
 app.use(cors());
 app.use(express.json({ limit: '2mb' }));
 app.use(express.static(path.join(__dirname, '..', 'public')));
+
+const authLimiter = createRateLimiter({ windowMs: 60_000, max: 60, message: 'Too many authentication attempts. Please wait a minute.' });
+app.use('/api/auth', authLimiter);
 
 // Multer storage for encrypted binary blobs (max 50 MB)
 const upload = multer({
@@ -467,6 +471,32 @@ app.get('/api/calls', requireAuth, (req, res) => {
     LIMIT 50
   `).all(req.user.id, req.user.id);
   res.json({ calls });
+});
+
+// --- Block / Unblock Users ---
+app.get('/api/users/blocked', requireAuth, (req, res) => {
+  const rows = db.prepare(`
+    SELECT u.id, u.display_name, u.phone, u.email, b.created_at AS blocked_at
+    FROM blocked_users b
+    JOIN users u ON u.id = b.blocked_id
+    WHERE b.blocker_id = ?
+  `).all(req.user.id);
+  res.json({ blocked: rows });
+});
+
+app.post('/api/users/block/:peerId', requireAuth, (req, res) => {
+  if (req.params.peerId === req.user.id) return res.status(400).json({ error: 'Cannot block yourself.' });
+  db.prepare(`
+    INSERT OR IGNORE INTO blocked_users (blocker_id, blocked_id, created_at)
+    VALUES (?, ?, ?)
+  `).run(req.user.id, req.params.peerId, Date.now());
+  res.json({ blocked: true });
+});
+
+app.delete('/api/users/block/:peerId', requireAuth, (req, res) => {
+  db.prepare('DELETE FROM blocked_users WHERE blocker_id = ? AND blocked_id = ?')
+    .run(req.user.id, req.params.peerId);
+  res.json({ blocked: false });
 });
 
 // --- Zero-Trace Wipe ---

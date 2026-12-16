@@ -3,7 +3,7 @@
   const state = {
     token: localStorage.getItem('cipherchat_token') || null,
     user: null,
-    keys: null, // { publicKeyStr, privateKeyStr }
+    keys: null, // { id, publicKeyStr, privateKeyObj }
     ws: null,
     conversations: [], // [{ peer, lastMessage, unreadCount, lastPreview }]
     groups: [],
@@ -11,8 +11,12 @@
     activeGroup: null,
     messages: [], // decrypted messages for activePeer or activeGroup
     replyTo: null,
+    editingMsgId: null,
+    forwardingMsg: null,
     typingTimeout: null,
     peerTyping: false,
+    peerRecording: false,
+    blockedIds: new Set(),
     // Voice recording
     mediaRecorder: null,
     audioChunks: [],
@@ -371,6 +375,10 @@
     const ws = new WebSocket(`${proto}//${location.host}/ws?token=${encodeURIComponent(state.token)}`);
     state.ws = ws;
 
+    ws.onopen = () => {
+      flushOutbox();
+    };
+
     ws.onmessage = async (event) => {
       const data = JSON.parse(event.data);
       switch (data.type) {
@@ -432,6 +440,46 @@
           }
           break;
         }
+        case 'chat:recording': {
+          if (state.activePeer && data.userId === state.activePeer.id) {
+            state.peerRecording = data.isRecording;
+            updatePeerStatus();
+          }
+          break;
+        }
+        case 'chat:edit': {
+          const target = state.messages.find(m => m.id === data.messageId);
+          if (target && state.activePeer) {
+            if (state.editingMsgId && state.activePeer) {
+      const editId = state.editingMsgId;
+      state.editingMsgId = null;
+      const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyObj, state.activePeer.public_key);
+      const { ciphertext, iv } = await CipherCrypto.encryptText(aesKey, text);
+      wsSend({ type: 'chat:edit', messageId: editId, ciphertext, iv });
+      return;
+    }
+
+    const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyObj, state.activePeer.public_key);
+            target.plaintext = await safeDecrypt(aesKey, data.ciphertext, data.iv, target.id);
+            target.edited_at = data.editedAt;
+            renderMessages();
+          }
+          break;
+        }
+        case 'chat:delete': {
+          const target = state.messages.find(m => m.id === data.messageId);
+          if (target) {
+            target.deleted_at = data.deletedAt;
+            target.plaintext = '🚫 This message was deleted';
+            target.file_id = null;
+            renderMessages();
+          }
+          break;
+        }
+        case 'chat:blocked': {
+          alert('Cannot send message: user is blocked.');
+          break;
+        }
         case 'chat:react': {
           const target = state.messages.find(m => m.id === data.messageId);
           if (target) {
@@ -484,6 +532,25 @@
   function wsSend(obj) {
     if (state.ws && state.ws.readyState === 1) {
       state.ws.send(JSON.stringify(obj));
+      return true;
+    }
+    if (obj.type === 'chat:send' && state.user) {
+      const key = `cipherchat_outbox_${state.user.id}`;
+      const queue = JSON.parse(localStorage.getItem(key) || '[]');
+      queue.push(obj);
+      localStorage.setItem(key, JSON.stringify(queue));
+    }
+    return false;
+  }
+
+  function flushOutbox() {
+    if (!state.user || !state.ws || state.ws.readyState !== 1) return;
+    const key = `cipherchat_outbox_${state.user.id}`;
+    const queue = JSON.parse(localStorage.getItem(key) || '[]');
+    if (!queue.length) return;
+    localStorage.removeItem(key);
+    for (const item of queue) {
+      state.ws.send(JSON.stringify(item));
     }
   }
 
@@ -520,7 +587,33 @@
     return cached || '🔒 [Encrypted with a previous session key]';
   }
 
-  // --- Conversations & Messages ---
+  function getPinnedSet() {
+    if (!state.user) return new Set();
+    return new Set(JSON.parse(localStorage.getItem(`cipherchat_pinned_${state.user.id}`) || '[]'));
+  }
+
+  function togglePinChat(peerId) {
+    if (!state.user) return;
+    const set = getPinnedSet();
+    if (set.has(peerId)) set.delete(peerId);
+    else set.add(peerId);
+    localStorage.setItem(`cipherchat_pinned_${state.user.id}`, JSON.stringify([...set]));
+    renderConversations();
+  }
+
+  function getStarredMap() {
+    if (!state.user) return {};
+    return JSON.parse(localStorage.getItem(`cipherchat_starred_${state.user.id}`) || '{}');
+  }
+
+  function toggleStarMessage(msg) {
+    if (!state.user || !msg?.id) return;
+    const map = getStarredMap();
+    if (map[msg.id]) delete map[msg.id];
+    else map[msg.id] = { id: msg.id, text: msg.plaintext, peer: state.activePeer?.display_name || state.activeGroup?.name || '', at: msg.created_at };
+    localStorage.setItem(`cipherchat_starred_${state.user.id}`, JSON.stringify(map));
+    renderMessages();
+  }
   async function loadConversations() {
     try {
       const [{ conversations }, { groups }] = await Promise.all([
@@ -544,7 +637,7 @@
 
       for (const c of conversations) {
         if (c.lastMessage) {
-          const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyStr, c.peer.public_key);
+          const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyObj, c.peer.public_key);
           if (c.lastMessage.msg_type === 'text') {
             c.lastPreview = await safeDecrypt(aesKey, c.lastMessage.ciphertext, c.lastMessage.iv, c.lastMessage.id);
           } else if (c.lastMessage.msg_type === 'audio') {
@@ -648,7 +741,7 @@
     renderConversations();
 
     const { messages } = await api(`/api/messages/${peer.id}`);
-    const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyStr, peer.public_key);
+    const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyObj, peer.public_key);
 
     const decrypted = [];
     for (const m of messages) {
@@ -692,7 +785,7 @@
   }
 
   async function appendIncomingOrSavedMessage(m, peer) {
-    const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyStr, peer.public_key);
+    const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyObj, peer.public_key);
     const plaintext = await safeDecrypt(aesKey, m.ciphertext, m.iv, m.id);
     state.messages.push({ ...m, plaintext });
     renderMessages();
@@ -701,7 +794,10 @@
 
   function updatePeerStatus() {
     if (!state.activePeer) return;
-    if (state.peerTyping) {
+    if (state.peerRecording) {
+      $('peer-status').textContent = '🎙️ recording audio...';
+      $('peer-status').style.color = 'var(--accent)';
+    } else if (state.peerTyping) {
       $('peer-status').textContent = 'typing...';
       $('peer-status').style.color = 'var(--accent)';
     } else if (state.activePeer.online) {
@@ -717,6 +813,7 @@
     const feed = $('message-feed');
     feed.innerHTML = '';
     const searchFilter = ($('in-chat-search-input')?.value || '').trim().toLowerCase();
+    const starredMap = getStarredMap();
 
     for (const m of state.messages) {
       if (searchFilter && !(m.plaintext || '').toLowerCase().includes(searchFilter)) continue;
@@ -726,7 +823,7 @@
 
       // Reply quote
       let quoteHtml = '';
-      if (m.reply_to_id) {
+      if (m.reply_to_id && !m.deleted_at) {
         const quoted = state.messages.find(x => x.id === m.reply_to_id);
         if (quoted) {
           quoteHtml = `<div class="msg-quote">${escapeHtml(quoted.plaintext.slice(0, 80))}</div>`;
@@ -735,7 +832,9 @@
 
       // Body by msg_type
       let bodyHtml = '';
-      if (m.msg_type === 'text') {
+      if (m.deleted_at) {
+        bodyHtml = `<div style="font-style:italic;opacity:0.65;">🚫 This message was deleted</div>`;
+      } else if (m.msg_type === 'text') {
         bodyHtml = `<div>${escapeHtml(m.plaintext)}</div>`;
       } else if (m.msg_type === 'audio') {
         bodyHtml = `<div class="media-slot" data-file-id="${m.file_id}" data-kind="audio">🎙️ Decrypting voice note...</div>`;
@@ -751,6 +850,8 @@
         ? `<span class="msg-ticks ${m.status === 'read' ? 'read' : ''}">${m.status === 'sent' ? '✓' : '✓✓'}</span>`
         : '';
       const timerBadge = m.expires_at ? '<span title="Disappearing Message">⏱️</span>' : '';
+      const editedBadge = m.edited_at ? '<span style="opacity:0.7;">(edited)</span>' : '';
+      const starBadge = starredMap[m.id] ? '<span>⭐</span>' : '';
 
       // Reactions
       const reactionEntries = Object.values(m.reactions || {});
@@ -766,15 +867,25 @@
         `<button class="quick-react-btn" data-msg-id="${m.id}" data-emoji="${em}">${em}</button>`
       ).join('');
 
+      const extraActions = m.deleted_at ? '' : `
+        <button class="reply-msg-btn" data-msg-id="${m.id}" title="Reply">↩️</button>
+        <button class="star-msg-btn" data-msg-id="${m.id}" title="Star">⭐</button>
+        <button class="fwd-msg-btn" data-msg-id="${m.id}" title="Forward">↪️</button>
+        ${isOut && m.msg_type === 'text' && !state.activeGroup ? `<button class="edit-msg-btn" data-msg-id="${m.id}" title="Edit">✏️</button>` : ''}
+        ${isOut && !state.activeGroup ? `<button class="del-msg-btn" data-msg-id="${m.id}" title="Delete for Everyone">🗑️</button>` : ''}
+      `;
+
       row.innerHTML = `
         <div class="msg-hover-actions">
           ${quickBar}
-          <button class="reply-msg-btn" data-msg-id="${m.id}" title="Reply">↩️</button>
+          ${extraActions}
         </div>
         <div class="msg-bubble">
           ${quoteHtml}
           ${bodyHtml}
           <div class="msg-footer">
+            ${starBadge}
+            ${editedBadge}
             ${timerBadge}
             <span>${formatTime(m.created_at)}</span>
             ${ticks}
@@ -801,10 +912,67 @@
         const target = state.messages.find(m => m.id === btn.dataset.msgId);
         if (!target) return;
         state.replyTo = target;
+        state.editingMsgId = null;
         $('reply-author').textContent = target.sender_id === state.user.id ? 'You' : state.activePeer.display_name;
         $('reply-snippet').textContent = target.plaintext.slice(0, 80);
         $('reply-bar').classList.remove('hidden');
         $('message-input').focus();
+      });
+    });
+
+    feed.querySelectorAll('.star-msg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const target = state.messages.find(m => m.id === btn.dataset.msgId);
+        if (target) toggleStarMessage(target);
+      });
+    });
+
+    feed.querySelectorAll('.edit-msg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const target = state.messages.find(m => m.id === btn.dataset.msgId);
+        if (!target) return;
+        state.editingMsgId = target.id;
+        state.replyTo = null;
+        $('reply-author').textContent = 'Editing message';
+        $('reply-snippet').textContent = target.plaintext.slice(0, 80);
+        $('reply-bar').classList.remove('hidden');
+        $('message-input').value = target.plaintext;
+        $('message-input').focus();
+      });
+    });
+
+    feed.querySelectorAll('.del-msg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (confirm('Delete this message for everyone?')) {
+          wsSend({ type: 'chat:delete', messageId: btn.dataset.msgId });
+        }
+      });
+    });
+
+    feed.querySelectorAll('.fwd-msg-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const target = state.messages.find(m => m.id === btn.dataset.msgId);
+        if (!target) return;
+        state.forwardingMsg = target;
+        const list = $('forward-contacts-list');
+        list.innerHTML = '';
+        const { contacts } = await api('/api/contacts').catch(() => ({ contacts: [] }));
+        for (const c of contacts) {
+          const item = document.createElement('button');
+          item.type = 'button';
+          item.className = 'btn-secondary';
+          item.style.textAlign = 'left';
+          item.textContent = `↪️ ${c.nickname} (${c.phone || c.email || ''})`;
+          item.addEventListener('click', async () => {
+            const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyObj, c.public_key);
+            const { ciphertext, iv } = await CipherCrypto.encryptText(aesKey, target.plaintext);
+            wsSend({ type: 'chat:send', clientMsgId: `fwd_${Date.now()}`, recipientId: c.id, msgType: 'text', ciphertext, iv });
+            $('forward-modal').classList.add('hidden');
+            await openChat(c);
+          });
+          list.appendChild(item);
+        }
+        $('forward-modal').classList.remove('hidden');
       });
     });
   }
@@ -820,7 +988,16 @@
       let cached = decryptedFileCache.get(fileId);
       if (!cached) {
         const fileData = await api(`/api/files/${fileId}`);
-        const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyStr, state.activePeer.public_key);
+        if (state.editingMsgId && state.activePeer) {
+      const editId = state.editingMsgId;
+      state.editingMsgId = null;
+      const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyObj, state.activePeer.public_key);
+      const { ciphertext, iv } = await CipherCrypto.encryptText(aesKey, text);
+      wsSend({ type: 'chat:edit', messageId: editId, ciphertext, iv });
+      return;
+    }
+
+    const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyObj, state.activePeer.public_key);
         const metaStr = await CipherCrypto.decryptText(aesKey, fileData.encryptedMeta, fileData.metaIv);
         const meta = JSON.parse(metaStr);
         const plainBuf = await CipherCrypto.decryptBytes(aesKey, fileData.encryptedData, fileData.fileIv);
@@ -888,7 +1065,16 @@
       return;
     }
 
-    const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyStr, state.activePeer.public_key);
+    if (state.editingMsgId && state.activePeer) {
+      const editId = state.editingMsgId;
+      state.editingMsgId = null;
+      const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyObj, state.activePeer.public_key);
+      const { ciphertext, iv } = await CipherCrypto.encryptText(aesKey, text);
+      wsSend({ type: 'chat:edit', messageId: editId, ciphertext, iv });
+      return;
+    }
+
+    const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyObj, state.activePeer.public_key);
     const { ciphertext, iv } = await CipherCrypto.encryptText(aesKey, text);
     const clientMsgId = `cli_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
@@ -923,7 +1109,16 @@
 
   async function sendEncryptedFile(fileOrBlob, msgType, fileName, mimeType) {
     if (!state.activePeer) return;
-    const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyStr, state.activePeer.public_key);
+    if (state.editingMsgId && state.activePeer) {
+      const editId = state.editingMsgId;
+      state.editingMsgId = null;
+      const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyObj, state.activePeer.public_key);
+      const { ciphertext, iv } = await CipherCrypto.encryptText(aesKey, text);
+      wsSend({ type: 'chat:edit', messageId: editId, ciphertext, iv });
+      return;
+    }
+
+    const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyObj, state.activePeer.public_key);
 
     const buf = await fileOrBlob.arrayBuffer();
     const { encryptedBuffer, iv: fileIv } = await CipherCrypto.encryptBytes(aesKey, buf);
@@ -958,7 +1153,10 @@
     });
   }
 
-  // --- Voice Note Recording ---
+  // --- Voice Note Recording + Live Waveform ---
+  let waveAnimId = null;
+  let recAudioCtx = null;
+
   async function startVoiceRecording() {
     if (!state.activePeer) return;
     try {
@@ -967,6 +1165,32 @@
       state.mediaRecorder = mr;
       state.audioChunks = [];
       state.recSeconds = 0;
+
+      wsSend({ type: 'chat:recording', recipientId: state.activePeer.id, isRecording: true });
+
+      // Live canvas waveform
+      const canvas = $('rec-waveform');
+      if (canvas && (window.AudioContext || window.webkitAudioContext)) {
+        recAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const src = recAudioCtx.createMediaStreamSource(stream);
+        const analyser = recAudioCtx.createAnalyser();
+        analyser.fftSize = 32;
+        src.connect(analyser);
+        const dataArr = new Uint8Array(analyser.frequencyBinCount);
+        const ctx = canvas.getContext('2d');
+        const draw = () => {
+          waveAnimId = requestAnimationFrame(draw);
+          analyser.getByteFrequencyData(dataArr);
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          const barW = canvas.width / dataArr.length;
+          for (let i = 0; i < dataArr.length; i++) {
+            const h = Math.max(3, (dataArr[i] / 255) * canvas.height);
+            ctx.fillStyle = '#00a884';
+            ctx.fillRect(i * barW + 1, (canvas.height - h) / 2, Math.max(2, barW - 2), h);
+          }
+        };
+        draw();
+      }
 
       mr.ondataavailable = (e) => {
         if (e.data.size > 0) state.audioChunks.push(e.data);
@@ -990,6 +1214,9 @@
 
   function stopVoiceRecording(shouldSend) {
     clearInterval(state.recInterval);
+    if (waveAnimId) cancelAnimationFrame(waveAnimId);
+    if (recAudioCtx) { recAudioCtx.close().catch(() => {}); recAudioCtx = null; }
+    if (state.activePeer) wsSend({ type: 'chat:recording', recipientId: state.activePeer.id, isRecording: false });
     $('composer-recording').classList.add('hidden');
     $('composer-normal').classList.remove('hidden');
 
@@ -1370,7 +1597,32 @@
 
     $('cancel-reply-btn').addEventListener('click', () => {
       state.replyTo = null;
+      state.editingMsgId = null;
       $('reply-bar').classList.add('hidden');
+    });
+
+    $('starred-btn').addEventListener('click', () => {
+      const map = getStarredMap();
+      const items = Object.values(map);
+      const list = $('starred-list');
+      list.innerHTML = items.length
+        ? items.map(s => `<div style="padding:10px;background:var(--bg-input);border-radius:10px;"><div style="font-size:11px;color:var(--accent);margin-bottom:4px;">⭐ ${escapeHtml(s.peer)} • ${formatTime(s.at)}</div><div style="font-size:13px;">${escapeHtml(s.text)}</div></div>`).join('')
+        : '<div style="font-size:13px;color:var(--text-secondary);text-align:center;padding:20px;">No starred messages yet. Hover a message and click ⭐ to star it.</div>';
+      $('starred-modal').classList.remove('hidden');
+    });
+
+    $('block-peer-btn').addEventListener('click', async () => {
+      if (!state.activePeer) return;
+      const isBlocked = state.blockedIds.has(state.activePeer.id);
+      if (isBlocked) {
+        await api(`/api/users/block/${state.activePeer.id}`, { method: 'DELETE' });
+        state.blockedIds.delete(state.activePeer.id);
+        alert(`Unblocked ${state.activePeer.display_name}`);
+      } else if (confirm(`Block ${state.activePeer.display_name}? They will no longer be able to message or call you.`)) {
+        await api(`/api/users/block/${state.activePeer.id}`, { method: 'POST' });
+        state.blockedIds.add(state.activePeer.id);
+        alert(`Blocked ${state.activePeer.display_name}`);
+      }
     });
 
     $('mobile-back-btn').addEventListener('click', () => {

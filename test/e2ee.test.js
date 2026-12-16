@@ -145,3 +145,19 @@ test('CipherBot encryptForUser and decryptFromUser roundtrip matches v2 E2EE', a
   const botDecrypted = await decryptFromUser(userPub, enc.ciphertext, enc.iv);
   assert.equal(botDecrypted, 'Hello from CipherBot!');
 });
+
+test('Rate limiter blocks requests exceeding threshold', () => {
+  const { createRateLimiter } = require('../server/rateLimit');
+  const limiter = createRateLimiter({ windowMs: 10_000, max: 2 });
+  let statusCode = 200;
+  let nextCount = 0;
+  const req = { ip: '1.2.3.4' };
+  const res = { status: (c) => { statusCode = c; return { json: () => {} }; } };
+  const next = () => { nextCount++; };
+
+  limiter(req, res, next);
+  limiter(req, res, next);
+  limiter(req, res, next);
+  assert.equal(nextCount, 2);
+  assert.equal(statusCode, 429);
+});

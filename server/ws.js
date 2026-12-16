@@ -102,6 +102,16 @@ function setupWebSocket(server) {
           const { clientMsgId, recipientId, msgType, ciphertext, iv, fileId, replyToId, expiresInMs } = msg;
           if (!recipientId || !ciphertext || !iv) return;
 
+          // Enforce user blocking
+          const blocked = db.prepare(`
+            SELECT 1 FROM blocked_users
+            WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)
+          `).get(recipientId, userId, userId, recipientId);
+          if (blocked) {
+            sendToUser(userId, { type: 'chat:blocked', recipientId });
+            return;
+          }
+
           const id = uuidv4();
           const createdAt = Date.now();
           const expiresAt = expiresInMs && Number(expiresInMs) > 0 ? createdAt + Number(expiresInMs) : null;
@@ -254,6 +264,69 @@ function setupWebSocket(server) {
           break;
         }
 
+        case 'chat:recording': {
+          const { recipientId, isRecording } = msg;
+          if (!recipientId) return;
+          sendToUser(recipientId, {
+            type: 'chat:recording',
+            userId,
+            isRecording: Boolean(isRecording)
+          });
+          break;
+        }
+
+        case 'chat:edit': {
+          const { messageId, ciphertext, iv } = msg;
+          if (!messageId || !ciphertext || !iv) return;
+          const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId);
+          if (!row || row.sender_id !== userId || row.deleted_at) return;
+          const editedAt = Date.now();
+          db.prepare('UPDATE messages SET ciphertext = ?, iv = ?, edited_at = ? WHERE id = ?')
+            .run(ciphertext, iv, editedAt, messageId);
+          const payload = { type: 'chat:edit', messageId, ciphertext, iv, editedAt };
+          sendToUser(row.sender_id, payload);
+          sendToUser(row.recipient_id, payload);
+          break;
+        }
+
+        case 'chat:delete': {
+          const { messageId } = msg;
+          if (!messageId) return;
+          const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId);
+          if (!row || row.sender_id !== userId) return;
+          const deletedAt = Date.now();
+          db.prepare("UPDATE messages SET deleted_at = ?, ciphertext = '', iv = '', file_id = NULL WHERE id = ?")
+            .run(deletedAt, messageId);
+          const payload = { type: 'chat:delete', messageId, deletedAt };
+          sendToUser(row.sender_id, payload);
+          sendToUser(row.recipient_id, payload);
+          break;
+        }
+
+        case 'group:call-join': {
+          const { groupId, callType } = msg;
+          if (!groupId) return;
+          const members = db.prepare('SELECT user_id FROM group_members WHERE group_id = ?').all(groupId);
+          for (const m of members) {
+            if (m.user_id !== userId) {
+              sendToUser(m.user_id, {
+                type: 'group:call-join',
+                groupId,
+                fromUser: { id: user.id, display_name: user.display_name, avatar_color: user.avatar_color },
+                callType: callType === 'video' ? 'video' : 'audio'
+              });
+            }
+          }
+          break;
+        }
+
+        case 'group:call-signal': {
+          const { targetUserId, groupId, signal } = msg;
+          if (!targetUserId || !signal) return;
+          sendToUser(targetUserId, { type: 'group:call-signal', groupId, fromUserId: userId, signal });
+          break;
+        }
+
         case 'chat:react': {
           const { messageId, emoji } = msg;
           if (!messageId) return;
@@ -285,6 +358,14 @@ function setupWebSocket(server) {
         case 'call:offer': {
           const { recipientId, offer, callType } = msg;
           if (!recipientId || !offer) return;
+          const blocked = db.prepare(`
+            SELECT 1 FROM blocked_users
+            WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)
+          `).get(recipientId, userId, userId, recipientId);
+          if (blocked) {
+            sendToUser(userId, { type: 'call:unavailable', recipientId });
+            return;
+          }
           db.prepare('INSERT INTO call_logs (id, caller_id, callee_id, call_type, status, created_at) VALUES (?, ?, ?, ?, ?, ?)')
             .run(uuidv4(), userId, recipientId, callType === 'video' ? 'video' : 'audio', 'initiated', Date.now());
           const delivered = sendToUser(recipientId, {

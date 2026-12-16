@@ -1,8 +1,52 @@
-// Client-side End-to-End Encryption Engine (Web Crypto API)
-// ECDH P-256 Key Exchange + HKDF-SHA256 + AES-256-GCM
+// Client-side End-to-End Encryption Engine (Web Crypto API + Non-Extractable IndexedDB Keys)
+// ECDH P-256 Key Exchange + HKDF-SHA256 + AES-256-GCM (v2 Per-Message Ephemeral Keys)
 
 const CipherCrypto = (() => {
   const sharedKeyCache = new Map();
+  const IDB_NAME = 'cipherchat_keystore';
+  const IDB_STORE = 'identity_keys';
+
+  function openKeyDb() {
+    return new Promise((resolve, reject) => {
+      if (typeof indexedDB === 'undefined') return reject(new Error('IndexedDB unavailable'));
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(IDB_STORE)) {
+          req.result.createObjectStore(IDB_STORE, { keyPath: 'id' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function idbGet(id) {
+    try {
+      const db = await openKeyDb();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const req = tx.objectStore(IDB_STORE).get(id);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error);
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async function idbPut(record) {
+    try {
+      const db = await openKeyDb();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        const req = tx.objectStore(IDB_STORE).put(record);
+        req.onsuccess = () => resolve(true);
+        req.onerror = () => reject(req.error);
+      });
+    } catch {
+      return false;
+    }
+  }
 
   function bufToBase64(buf) {
     const bytes = new Uint8Array(buf);
@@ -23,41 +67,55 @@ const CipherCrypto = (() => {
     return bytes.buffer;
   }
 
-  async function generateIdentityKeyPair() {
+  async function generateNonExtractableKeyPair() {
+    // Private key is non-extractable (extractable: false) so raw bytes can never be exported by JS/DevTools
     const keyPair = await crypto.subtle.generateKey(
       { name: 'ECDH', namedCurve: 'P-256' },
-      true,
-      ['deriveKey', 'deriveBits']
+      false,
+      ['deriveBits']
     );
     const publicJwk = await crypto.subtle.exportKey('jwk', keyPair.publicKey);
-    const privateJwk = await crypto.subtle.exportKey('jwk', keyPair.privateKey);
     return {
       publicKeyStr: JSON.stringify(publicJwk),
-      privateKeyStr: JSON.stringify(privateJwk)
+      privateKeyObj: keyPair.privateKey
     };
   }
 
-  function getStoredKeys(phone) {
-    const raw = localStorage.getItem(`cipherchat_keys_${phone}`);
-    if (!raw) return null;
-    try {
-      return JSON.parse(raw);
-    } catch {
-      return null;
+  async function getOrCreateKeys(accountId) {
+    // 1. Check IndexedDB for non-extractable CryptoKey
+    const idbRecord = await idbGet(accountId);
+    if (idbRecord && idbRecord.privateKeyObj && idbRecord.publicKeyStr) {
+      return {
+        id: accountId,
+        publicKeyStr: idbRecord.publicKeyStr,
+        privateKeyObj: idbRecord.privateKeyObj
+      };
     }
-  }
 
-  function saveStoredKeys(phone, keys) {
-    localStorage.setItem(`cipherchat_keys_${phone}`, JSON.stringify(keys));
-  }
-
-  async function getOrCreateKeys(phone) {
-    let keys = getStoredKeys(phone);
-    if (!keys) {
-      keys = await generateIdentityKeyPair();
-      saveStoredKeys(phone, keys);
+    // 2. Migrate legacy localStorage JWK into non-extractable IndexedDB CryptoKey if present
+    const legacyRaw = localStorage.getItem(`cipherchat_keys_${accountId}`);
+    if (legacyRaw) {
+      try {
+        const legacy = JSON.parse(legacyRaw);
+        const importedPriv = await crypto.subtle.importKey(
+          'jwk',
+          JSON.parse(legacy.privateKeyStr),
+          { name: 'ECDH', namedCurve: 'P-256' },
+          false,
+          ['deriveBits']
+        );
+        const migrated = { id: accountId, publicKeyStr: legacy.publicKeyStr, privateKeyObj: importedPriv };
+        const saved = await idbPut(migrated);
+        if (saved) localStorage.removeItem(`cipherchat_keys_${accountId}`);
+        return migrated;
+      } catch { /* fall through to generate new */ }
     }
-    return keys;
+
+    // 3. Generate fresh non-extractable key pair and store in IndexedDB
+    const fresh = await generateNonExtractableKeyPair();
+    const record = { id: accountId, publicKeyStr: fresh.publicKeyStr, privateKeyObj: fresh.privateKeyObj };
+    await idbPut(record);
+    return record;
   }
 
   async function derivePerMessageKey(baseSharedBits, saltBytes) {
@@ -76,26 +134,26 @@ const CipherCrypto = (() => {
     );
   }
 
-  async function deriveSharedSecret(myPrivateKeyStr, peerPublicKeyStr) {
-    const cacheKey = `${myPrivateKeyStr.slice(0, 24)}:${peerPublicKeyStr}`;
+  async function deriveSharedAesKey(myPrivateKeyOrObj, peerPublicKeyStr) {
+    const cacheId = typeof myPrivateKeyOrObj === 'string' ? myPrivateKeyOrObj.slice(0, 24) : 'idb_key';
+    const cacheKey = `${cacheId}:${peerPublicKeyStr}`;
     if (sharedKeyCache.has(cacheKey)) {
       return sharedKeyCache.get(cacheKey);
     }
 
-    const myPrivJwk = JSON.parse(myPrivateKeyStr);
-    const peerPubJwk = JSON.parse(peerPublicKeyStr);
-
-    const privKey = await crypto.subtle.importKey(
-      'jwk',
-      myPrivJwk,
-      { name: 'ECDH', namedCurve: 'P-256' },
-      false,
-      ['deriveBits']
-    );
+    const privKey = typeof myPrivateKeyOrObj === 'string'
+      ? await crypto.subtle.importKey(
+          'jwk',
+          JSON.parse(myPrivateKeyOrObj),
+          { name: 'ECDH', namedCurve: 'P-256' },
+          false,
+          ['deriveBits']
+        )
+      : myPrivateKeyOrObj;
 
     const pubKey = await crypto.subtle.importKey(
       'jwk',
-      peerPubJwk,
+      JSON.parse(peerPublicKeyStr),
       { name: 'ECDH', namedCurve: 'P-256' },
       false,
       []
@@ -107,13 +165,7 @@ const CipherCrypto = (() => {
       256
     );
 
-    const hkdfKey = await crypto.subtle.importKey(
-      'raw',
-      sharedBits,
-      'HKDF',
-      false,
-      ['deriveKey']
-    );
+    const hkdfKey = await crypto.subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
 
     const aesKey = await crypto.subtle.deriveKey(
       {
@@ -133,16 +185,10 @@ const CipherCrypto = (() => {
     return entry;
   }
 
-  async function deriveSharedAesKey(myPrivateKeyStr, peerPublicKeyStr) {
-    const entry = await deriveSharedSecret(myPrivateKeyStr, peerPublicKeyStr);
-    return entry;
-  }
-
   async function encryptText(keyEntry, plaintext) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const encoded = new TextEncoder().encode(plaintext);
 
-    // Per-message ephemeral key rotation (v2 forward secrecy)
     if (keyEntry && keyEntry.sharedBits) {
       const msgSalt = crypto.getRandomValues(new Uint8Array(16));
       const msgKey = await derivePerMessageKey(keyEntry.sharedBits, msgSalt);
@@ -184,26 +230,15 @@ const CipherCrypto = (() => {
   async function encryptBytes(keyEntry, arrayBuffer) {
     const aesKey = keyEntry.aesKey || keyEntry;
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const cipherBuf = await crypto.subtle.encrypt(
-      { name: 'AES-GCM', iv },
-      aesKey,
-      arrayBuffer
-    );
-    return {
-      encryptedBuffer: cipherBuf,
-      iv: bufToBase64(iv)
-    };
+    const cipherBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aesKey, arrayBuffer);
+    return { encryptedBuffer: cipherBuf, iv: bufToBase64(iv) };
   }
 
   async function decryptBytes(keyEntry, encryptedB64, ivB64) {
     const aesKey = keyEntry.aesKey || keyEntry;
     const iv = new Uint8Array(base64ToBuf(ivB64));
     const cipherBuf = base64ToBuf(encryptedB64);
-    return crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv },
-      aesKey,
-      cipherBuf
-    );
+    return crypto.subtle.decrypt({ name: 'AES-GCM', iv }, aesKey, cipherBuf);
   }
 
   async function computeSafetyNumber(pubKeyA, pubKeyB) {
@@ -215,7 +250,6 @@ const CipherCrypto = (() => {
       const val = ((bytes[i % bytes.length] << 8) | bytes[(i + 1) % bytes.length]) % 100;
       digits += String(val).padStart(2, '0');
     }
-    // 12 groups of 5 digits (60 digits total)
     const groups = [];
     for (let i = 0; i < 60; i += 5) {
       groups.push(digits.slice(i, i + 5));
@@ -225,7 +259,6 @@ const CipherCrypto = (() => {
 
   return {
     getOrCreateKeys,
-    getStoredKeys,
     deriveSharedAesKey,
     encryptText,
     decryptText,

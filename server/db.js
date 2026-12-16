@@ -142,6 +142,15 @@ db.exec(`
     created_at INTEGER NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id)
   );
+
+  CREATE TABLE IF NOT EXISTS blocked_users (
+    blocker_id TEXT NOT NULL,
+    blocked_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (blocker_id, blocked_id),
+    FOREIGN KEY (blocker_id) REFERENCES users(id),
+    FOREIGN KEY (blocked_id) REFERENCES users(id)
+  );
 `);
 
 // Safe migrations for existing databases created in earlier step
@@ -183,6 +192,12 @@ if (!finalCols.includes('password_hash')) {
 const msgCols = db.prepare('PRAGMA table_info(messages)').all().map(c => c.name);
 if (!msgCols.includes('expires_at')) {
   db.exec('ALTER TABLE messages ADD COLUMN expires_at INTEGER;');
+}
+if (!msgCols.includes('edited_at')) {
+  db.exec('ALTER TABLE messages ADD COLUMN edited_at INTEGER;');
+}
+if (!msgCols.includes('deleted_at')) {
+  db.exec('ALTER TABLE messages ADD COLUMN deleted_at INTEGER;');
 }
 
 module.exports = { db, uploadsDir };
