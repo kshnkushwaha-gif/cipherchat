@@ -28,10 +28,20 @@
     callPeer: null,
     callType: 'video',
     pendingOffer: null,
+    pendingIce: [],
+    ringTimeout: null,
     callTimer: null,
     callSeconds: 0,
     micEnabled: true,
     camEnabled: true,
+    facingMode: 'user',
+    screenStream: null,
+    callRecorder: null,
+    callRecChunks: [],
+    // Group Conference Mesh
+    activeCallGroupId: null,
+    pendingGroupCall: null,
+    groupPeers: new Map(), // peerId -> { pc, name }
     ringtoneInterval: null
   };
 
@@ -519,6 +529,15 @@
         case 'call:unavailable':
           endCallUI('User is offline');
           break;
+        case 'group:call-join':
+          handleGroupCallJoin(data);
+          break;
+        case 'group:call-signal':
+          handleGroupCallSignal(data);
+          break;
+        case 'group:call-leave':
+          removeGroupPeerTile(data.fromUserId);
+          break;
       }
     };
 
@@ -737,6 +756,8 @@
     $('peer-avatar').textContent = initials(peer.display_name);
     $('peer-avatar').style.background = peer.avatar_color;
     $('peer-name').textContent = peer.display_name;
+    $('group-info-btn').classList.add('hidden');
+    $('safety-info-btn').classList.remove('hidden');
     updatePeerStatus();
     renderConversations();
 
@@ -770,6 +791,8 @@
     $('peer-name').textContent = group.name;
     $('peer-status').textContent = `${group.member_count || ''} members • AES-256-GCM Group`;
     $('peer-status').style.color = 'var(--accent)';
+    $('group-info-btn').classList.remove('hidden');
+    $('safety-info-btn').classList.add('hidden');
     renderConversations();
 
     const { messages } = await api(`/api/groups/${group.id}/messages`);
@@ -831,6 +854,9 @@
       }
 
       // Body by msg_type
+      const senderTag = (state.activeGroup && !isOut && m.sender_name && !m.deleted_at)
+        ? `<div style="font-size:11px;font-weight:600;color:${m.sender_color || 'var(--accent)'};margin-bottom:3px;">${escapeHtml(m.sender_name)}</div>`
+        : '';
       let bodyHtml = '';
       if (m.deleted_at) {
         bodyHtml = `<div style="font-style:italic;opacity:0.65;">🚫 This message was deleted</div>`;
@@ -845,6 +871,7 @@
       } else {
         bodyHtml = `<div class="media-slot" data-file-id="${m.file_id}" data-kind="file">📄 Decrypting document...</div>`;
       }
+      bodyHtml = senderTag + bodyHtml;
 
       const ticks = isOut
         ? `<span class="msg-ticks ${m.status === 'read' ? 'read' : ''}">${m.status === 'sent' ? '✓' : '✓✓'}</span>`
@@ -982,22 +1009,15 @@
   async function hydrateEncryptedMedia(slot) {
     const fileId = slot.dataset.fileId;
     const kind = slot.dataset.kind;
-    if (!fileId || !state.activePeer) return;
+    if (!fileId || (!state.activePeer && !state.activeGroup)) return;
 
     try {
       let cached = decryptedFileCache.get(fileId);
       if (!cached) {
         const fileData = await api(`/api/files/${fileId}`);
-        if (state.editingMsgId && state.activePeer) {
-      const editId = state.editingMsgId;
-      state.editingMsgId = null;
-      const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyObj, state.activePeer.public_key);
-      const { ciphertext, iv } = await CipherCrypto.encryptText(aesKey, text);
-      wsSend({ type: 'chat:edit', messageId: editId, ciphertext, iv });
-      return;
-    }
-
-    const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyObj, state.activePeer.public_key);
+        const aesKey = state.activeGroup
+          ? await importGroupKey(state.activeGroup.group_key_b64)
+          : await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyObj, state.activePeer.public_key);
         const metaStr = await CipherCrypto.decryptText(aesKey, fileData.encryptedMeta, fileData.metaIv);
         const meta = JSON.parse(metaStr);
         const plainBuf = await CipherCrypto.decryptBytes(aesKey, fileData.encryptedData, fileData.fileIv);
@@ -1108,17 +1128,10 @@
   }
 
   async function sendEncryptedFile(fileOrBlob, msgType, fileName, mimeType) {
-    if (!state.activePeer) return;
-    if (state.editingMsgId && state.activePeer) {
-      const editId = state.editingMsgId;
-      state.editingMsgId = null;
-      const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyObj, state.activePeer.public_key);
-      const { ciphertext, iv } = await CipherCrypto.encryptText(aesKey, text);
-      wsSend({ type: 'chat:edit', messageId: editId, ciphertext, iv });
-      return;
-    }
-
-    const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyObj, state.activePeer.public_key);
+    if (!state.activePeer && !state.activeGroup) return;
+    const aesKey = state.activeGroup
+      ? await importGroupKey(state.activeGroup.group_key_b64)
+      : await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyObj, state.activePeer.public_key);
 
     const buf = await fileOrBlob.arrayBuffer();
     const { encryptedBuffer, iv: fileIv } = await CipherCrypto.encryptBytes(aesKey, buf);
@@ -1142,15 +1155,26 @@
     const { ciphertext, iv } = await CipherCrypto.encryptText(aesKey, label);
     const clientMsgId = `cli_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
-    wsSend({
-      type: 'chat:send',
-      clientMsgId,
-      recipientId: state.activePeer.id,
-      msgType,
-      ciphertext,
-      iv,
-      fileId
-    });
+    if (state.activeGroup) {
+      wsSend({
+        type: 'group:send',
+        groupId: state.activeGroup.id,
+        msgType,
+        ciphertext,
+        iv,
+        fileId
+      });
+    } else {
+      wsSend({
+        type: 'chat:send',
+        clientMsgId,
+        recipientId: state.activePeer.id,
+        msgType,
+        ciphertext,
+        iv,
+        fileId
+      });
+    }
   }
 
   // --- Voice Note Recording + Live Waveform ---
@@ -1158,7 +1182,7 @@
   let recAudioCtx = null;
 
   async function startVoiceRecording() {
-    if (!state.activePeer) return;
+    if (!state.activePeer && !state.activeGroup) return;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const mr = new MediaRecorder(stream);
@@ -1166,7 +1190,7 @@
       state.audioChunks = [];
       state.recSeconds = 0;
 
-      wsSend({ type: 'chat:recording', recipientId: state.activePeer.id, isRecording: true });
+      if (state.activePeer) wsSend({ type: 'chat:recording', recipientId: state.activePeer.id, isRecording: true });
 
       // Live canvas waveform
       const canvas = $('rec-waveform');
@@ -1261,14 +1285,18 @@
   }
 
   async function startCall(callType) {
+    if (state.activeGroup) {
+      return startGroupConferenceCall(callType);
+    }
     if (!state.activePeer) return;
     state.callPeer = state.activePeer;
     state.callType = callType;
+    state.pendingIce = [];
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: true,
-        video: callType === 'video'
+        video: callType === 'video' ? { facingMode: state.facingMode } : false
       });
       state.localStream = stream;
       showCallOverlay(state.callPeer, callType, 'Calling...');
@@ -1282,16 +1310,150 @@
         offer,
         callType
       });
+
+      clearTimeout(state.ringTimeout);
+      state.ringTimeout = setTimeout(() => {
+        if (!state.callSeconds && state.callPeer) {
+          wsSend({ type: 'call:hangup', recipientId: state.callPeer.id });
+          endCallUI('No answer');
+        }
+      }, 30000);
     } catch (err) {
       alert('Camera/Microphone access required for calls: ' + err.message);
       endCallUI();
     }
   }
 
+  async function startGroupConferenceCall(callType) {
+    state.activeCallGroupId = state.activeGroup.id;
+    state.callType = callType;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+        video: callType === 'video' ? { facingMode: state.facingMode } : false
+      });
+      state.localStream = stream;
+      showConferenceOverlay(state.activeGroup.name, callType);
+      wsSend({ type: 'group:call-join', groupId: state.activeCallGroupId, callType });
+      startCallTimer();
+    } catch (err) {
+      alert('Camera/Microphone access required for group call: ' + err.message);
+      endCallUI();
+    }
+  }
+
+  function showConferenceOverlay(title, callType) {
+    state.micEnabled = true;
+    state.camEnabled = callType === 'video';
+    $('call-peer-name').textContent = `👥 ${title}`;
+    $('call-state-label').textContent = 'Group Conference';
+    $('remote-video').classList.add('hidden');
+    $('local-video').classList.add('hidden');
+    $('audio-only-avatar').classList.add('hidden');
+    $('conference-grid').classList.remove('hidden');
+    $('conference-grid').innerHTML = '';
+
+    // Add local tile
+    const tile = document.createElement('div');
+    tile.className = 'conf-tile';
+    tile.id = 'conf-tile-local';
+    tile.innerHTML = `<video autoplay playsinline muted></video><span class="conf-label">You</span>`;
+    tile.querySelector('video').srcObject = state.localStream;
+    $('conference-grid').appendChild(tile);
+    $('active-call-overlay').classList.remove('hidden');
+  }
+
+  function handleGroupCallJoin({ groupId, groupName, fromUser, callType }) {
+    if (state.activeCallGroupId === groupId) {
+      // Already in this conference: initiate WebRTC offer to the new joiner
+      initiateGroupOffer(groupId, fromUser.id, fromUser.display_name);
+      return;
+    }
+    state.pendingGroupCall = { groupId, groupName, fromUser, callType };
+    state.callPeer = null;
+    $('incoming-call-avatar').textContent = '👥';
+    $('incoming-call-avatar').style.background = '#0284c7';
+    $('incoming-call-name').textContent = `${groupName || 'Group Call'}`;
+    $('incoming-call-type').textContent = `${fromUser.display_name} started an encrypted ${callType} conference`;
+    $('incoming-call-modal').classList.remove('hidden');
+    startRingtone();
+  }
+
+  function createGroupPeerConnection(groupId, peerId, peerName) {
+    if (state.groupPeers.has(peerId)) return state.groupPeers.get(peerId).pc;
+    const pc = new RTCPeerConnection(ICE_SERVERS);
+    state.localStream?.getTracks().forEach(t => pc.addTrack(t, state.localStream));
+
+    pc.ontrack = (ev) => {
+      let tile = document.getElementById(`conf-tile-${peerId}`);
+      if (!tile) {
+        tile = document.createElement('div');
+        tile.className = 'conf-tile';
+        tile.id = `conf-tile-${peerId}`;
+        tile.innerHTML = `<video autoplay playsinline></video><span class="conf-label">${escapeHtml(peerName || 'Member')}</span>`;
+        $('conference-grid').appendChild(tile);
+      }
+      tile.querySelector('video').srcObject = ev.streams[0];
+    };
+
+    pc.onicecandidate = (ev) => {
+      if (ev.candidate) {
+        wsSend({ type: 'group:call-signal', groupId, targetUserId: peerId, signal: { candidate: ev.candidate } });
+      }
+    };
+
+    state.groupPeers.set(peerId, { pc, name: peerName });
+    return pc;
+  }
+
+  async function initiateGroupOffer(groupId, targetUserId, peerName) {
+    const pc = createGroupPeerConnection(groupId, targetUserId, peerName);
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    wsSend({ type: 'group:call-signal', groupId, targetUserId, signal: { offer } });
+  }
+
+  async function handleGroupCallSignal({ groupId, fromUserId, fromUserName, signal }) {
+    if (state.activeCallGroupId !== groupId) return;
+    const pc = createGroupPeerConnection(groupId, fromUserId, fromUserName);
+    if (signal.offer) {
+      await pc.setRemoteDescription(new RTCSessionDescription(signal.offer));
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      wsSend({ type: 'group:call-signal', groupId, targetUserId: fromUserId, signal: { answer } });
+    } else if (signal.answer) {
+      await pc.setRemoteDescription(new RTCSessionDescription(signal.answer));
+    } else if (signal.candidate) {
+      await pc.addIceCandidate(new RTCIceCandidate(signal.candidate)).catch(() => {});
+    }
+  }
+
+  function removeGroupPeerTile(peerId) {
+    const entry = state.groupPeers.get(peerId);
+    if (entry) {
+      entry.pc.close();
+      state.groupPeers.delete(peerId);
+    }
+    const tile = document.getElementById(`conf-tile-${peerId}`);
+    if (tile) tile.remove();
+  }
+
   function handleIncomingCall({ fromUser, offer, callType }) {
+    // Handle mid-call video upgrade renegotiation
+    if (state.pc && state.callPeer && state.callPeer.id === fromUser.id) {
+      state.pc.setRemoteDescription(new RTCSessionDescription(offer)).then(async () => {
+        const answer = await state.pc.createAnswer();
+        await state.pc.setLocalDescription(answer);
+        wsSend({ type: 'call:answer', recipientId: fromUser.id, answer });
+      }).catch(() => {});
+      return;
+    }
+
+    state.pendingGroupCall = null;
     state.callPeer = fromUser;
     state.callType = callType;
     state.pendingOffer = offer;
+    state.pendingIce = [];
 
     $('incoming-call-avatar').textContent = initials(fromUser.display_name);
     $('incoming-call-avatar').style.background = fromUser.avatar_color;
@@ -1304,16 +1466,40 @@
   async function acceptIncomingCall() {
     stopRingtone();
     $('incoming-call-modal').classList.add('hidden');
+
+    if (state.pendingGroupCall) {
+      const { groupId, groupName, callType } = state.pendingGroupCall;
+      state.pendingGroupCall = null;
+      state.activeCallGroupId = groupId;
+      state.callType = callType;
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: callType === 'video' });
+        state.localStream = stream;
+        showConferenceOverlay(groupName, callType);
+        wsSend({ type: 'group:call-join', groupId, callType });
+        startCallTimer();
+      } catch (err) {
+        alert('Could not access media devices: ' + err.message);
+        endCallUI();
+      }
+      return;
+    }
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: true,
-        video: state.callType === 'video'
+        video: state.callType === 'video' ? { facingMode: state.facingMode } : false
       });
       state.localStream = stream;
       showCallOverlay(state.callPeer, state.callType, 'Connected');
       setupPeerConnection(state.callPeer.id, stream);
 
       await state.pc.setRemoteDescription(new RTCSessionDescription(state.pendingOffer));
+      for (const c of state.pendingIce) {
+        await state.pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+      }
+      state.pendingIce = [];
+
       const answer = await state.pc.createAnswer();
       await state.pc.setLocalDescription(answer);
       wsSend({
@@ -1330,15 +1516,23 @@
 
   async function handleCallAnswer({ answer }) {
     if (!state.pc) return;
+    clearTimeout(state.ringTimeout);
     await state.pc.setRemoteDescription(new RTCSessionDescription(answer));
-    startCallTimer();
+    for (const c of state.pendingIce) {
+      await state.pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+    }
+    state.pendingIce = [];
+    if (!state.callSeconds) startCallTimer();
   }
 
   async function handleRemoteIce({ candidate }) {
-    if (state.pc && candidate) {
+    if (!candidate) return;
+    if (state.pc && state.pc.remoteDescription) {
       try {
         await state.pc.addIceCandidate(new RTCIceCandidate(candidate));
       } catch { /* ignore */ }
+    } else {
+      state.pendingIce.push(candidate);
     }
   }
 
@@ -1382,14 +1576,17 @@
   function showCallOverlay(peer, callType, statusLabel) {
     state.micEnabled = true;
     state.camEnabled = callType === 'video';
+    $('conference-grid').classList.add('hidden');
+    $('remote-video').classList.remove('hidden');
     $('call-peer-name').textContent = peer.display_name;
     $('call-state-label').textContent = statusLabel;
     $('call-avatar-circle').textContent = initials(peer.display_name);
     $('call-avatar-circle').style.background = peer.avatar_color;
     $('audio-only-avatar').classList.toggle('hidden', callType === 'video');
     $('local-video').classList.toggle('hidden', callType !== 'video');
-    $('toggle-cam-btn').classList.toggle('hidden', callType !== 'video');
+    $('toggle-cam-btn').style.opacity = state.camEnabled ? '1' : '0.45';
     $('active-call-overlay').classList.remove('hidden');
+    $('mini-call-bar').classList.add('hidden');
   }
 
   function startCallTimer() {
@@ -1400,19 +1597,41 @@
       const m = String(Math.floor(state.callSeconds / 60)).padStart(2, '0');
       const s = String(state.callSeconds % 60).padStart(2, '0');
       $('call-state-label').textContent = `${m}:${s}`;
+      $('mini-call-label').textContent = `📞 ${$('call-peer-name').textContent} • ${m}:${s}`;
     }, 1000);
   }
 
-  function endCallUI(reason) {
+  function endCallUI() {
     stopRingtone();
+    clearTimeout(state.ringTimeout);
     clearInterval(state.callTimer);
     $('incoming-call-modal').classList.add('hidden');
     $('active-call-overlay').classList.add('hidden');
+    $('mini-call-bar').classList.add('hidden');
+
+    if (state.callRecorder && state.callRecorder.state !== 'inactive') {
+      state.callRecorder.stop();
+    }
+    state.callRecorder = null;
+
+    if (state.screenStream) {
+      state.screenStream.getTracks().forEach(t => t.stop());
+      state.screenStream = null;
+    }
 
     if (state.pc) {
       state.pc.close();
       state.pc = null;
     }
+    for (const [, entry] of state.groupPeers) {
+      entry.pc.close();
+    }
+    state.groupPeers.clear();
+    if (state.activeCallGroupId) {
+      wsSend({ type: 'group:call-leave', groupId: state.activeCallGroupId });
+      state.activeCallGroupId = null;
+    }
+
     if (state.localStream) {
       state.localStream.getTracks().forEach(t => t.stop());
       state.localStream = null;
@@ -1420,9 +1639,9 @@
     $('remote-video').srcObject = null;
     $('local-video').srcObject = null;
     state.pendingOffer = null;
-    if (reason && state.callPeer) {
-      // Optional brief toast could go here
-    }
+    state.pendingGroupCall = null;
+    state.pendingIce = [];
+    state.callSeconds = 0;
     state.callPeer = null;
   }
 
@@ -1933,7 +2152,76 @@
       });
     });
 
-    // Calls
+    // Group Info & Member Management
+    async function openGroupInfo() {
+      if (!state.activeGroup) return;
+      const data = await api(`/api/groups/${state.activeGroup.id}`);
+      $('group-info-title').textContent = `👥 ${data.group.name}`;
+      const list = $('group-info-members');
+      list.innerHTML = '';
+      const memberIds = new Set(data.members.map(m => m.id));
+      const isCreator = data.group.creator_id === state.user.id;
+
+      for (const m of data.members) {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:8px 10px;background:var(--bg-input);border-radius:10px;';
+        row.innerHTML = `
+          <div>
+            <strong style="font-size:13px;">${escapeHtml(m.display_name)} ${m.id === data.group.creator_id ? '👑' : ''}</strong>
+            <div style="font-size:11px;color:var(--text-secondary);">${escapeHtml(m.phone || m.email || '')}</div>
+          </div>
+          ${isCreator && m.id !== state.user.id ? `<button type="button" class="icon-btn danger rm-gm-btn" data-uid="${m.id}" title="Remove">✕</button>` : ''}
+        `;
+        const rmBtn = row.querySelector('.rm-gm-btn');
+        if (rmBtn) {
+          rmBtn.addEventListener('click', async () => {
+            await api(`/api/groups/${state.activeGroup.id}/members/${m.id}`, { method: 'DELETE' });
+            openGroupInfo();
+            loadConversations();
+          });
+        }
+        list.appendChild(row);
+      }
+
+      const sel = $('group-add-select');
+      sel.innerHTML = '';
+      const { contacts } = await api('/api/contacts').catch(() => ({ contacts: [] }));
+      for (const c of contacts) {
+        if (c.id === 'cipherbot-system' || memberIds.has(c.id)) continue;
+        const opt = document.createElement('option');
+        opt.value = c.id;
+        opt.textContent = `${c.nickname} (${c.phone || c.email || ''})`;
+        sel.appendChild(opt);
+      }
+      if (!sel.options.length) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = 'All saved contacts are already in this group';
+        sel.appendChild(opt);
+      }
+      $('group-info-modal').classList.remove('hidden');
+    }
+
+    $('group-info-btn').addEventListener('click', openGroupInfo);
+    $('group-add-member-btn').addEventListener('click', async () => {
+      const uid = $('group-add-select').value;
+      if (!uid || !state.activeGroup) return;
+      await api(`/api/groups/${state.activeGroup.id}/members`, { method: 'POST', body: { memberIds: [uid] } });
+      openGroupInfo();
+      loadConversations();
+    });
+    $('leave-group-btn').addEventListener('click', async () => {
+      if (!state.activeGroup) return;
+      if (!confirm(`Leave "${state.activeGroup.name}"?`)) return;
+      await api(`/api/groups/${state.activeGroup.id}/members/${state.user.id}`, { method: 'DELETE' });
+      $('group-info-modal').classList.add('hidden');
+      state.activeGroup = null;
+      $('active-chat').classList.add('hidden');
+      $('empty-chat').classList.remove('hidden');
+      loadConversations();
+    });
+
+    // Calls & Conference Controls
     $('voice-call-btn').addEventListener('click', () => startCall('audio'));
     $('video-call-btn').addEventListener('click', () => startCall('video'));
     $('accept-call-btn').addEventListener('click', acceptIncomingCall);
@@ -1941,19 +2229,141 @@
       if (state.callPeer) wsSend({ type: 'call:reject', recipientId: state.callPeer.id });
       endCallUI();
     });
-    $('hangup-call-btn').addEventListener('click', () => {
+    const hangupAction = () => {
       if (state.callPeer) wsSend({ type: 'call:hangup', recipientId: state.callPeer.id });
       endCallUI();
+    };
+    $('hangup-call-btn').addEventListener('click', hangupAction);
+    $('mini-hangup-btn').addEventListener('click', hangupAction);
+
+    $('minimize-call-btn').addEventListener('click', () => {
+      $('active-call-overlay').classList.add('hidden');
+      $('mini-call-bar').classList.remove('hidden');
     });
+    $('expand-call-btn').addEventListener('click', () => {
+      $('mini-call-bar').classList.add('hidden');
+      $('active-call-overlay').classList.remove('hidden');
+    });
+
     $('toggle-mic-btn').addEventListener('click', () => {
       state.micEnabled = !state.micEnabled;
       state.localStream?.getAudioTracks().forEach(t => (t.enabled = state.micEnabled));
       $('toggle-mic-btn').style.opacity = state.micEnabled ? '1' : '0.45';
     });
-    $('toggle-cam-btn').addEventListener('click', () => {
+
+    // Toggle camera OR upgrade Audio Call -> Video Call mid-call
+    $('toggle-cam-btn').addEventListener('click', async () => {
+      const videoTracks = state.localStream?.getVideoTracks() || [];
+      if (videoTracks.length === 0) {
+        try {
+          const camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: state.facingMode } });
+          const newTrack = camStream.getVideoTracks()[0];
+          state.localStream.addTrack(newTrack);
+          $('local-video').srcObject = state.localStream;
+          $('local-video').classList.remove('hidden');
+          $('audio-only-avatar').classList.add('hidden');
+          state.camEnabled = true;
+          $('toggle-cam-btn').style.opacity = '1';
+          if (state.pc && state.callPeer) {
+            state.pc.addTrack(newTrack, state.localStream);
+            const offer = await state.pc.createOffer();
+            await state.pc.setLocalDescription(offer);
+            wsSend({ type: 'call:offer', recipientId: state.callPeer.id, offer, callType: 'video' });
+          }
+          for (const [, entry] of state.groupPeers) {
+            entry.pc.addTrack(newTrack, state.localStream);
+          }
+        } catch (err) {
+          alert('Could not enable camera: ' + err.message);
+        }
+        return;
+      }
       state.camEnabled = !state.camEnabled;
-      state.localStream?.getVideoTracks().forEach(t => (t.enabled = state.camEnabled));
+      videoTracks.forEach(t => (t.enabled = state.camEnabled));
       $('toggle-cam-btn').style.opacity = state.camEnabled ? '1' : '0.45';
+    });
+
+    // Flip Front / Back Camera
+    $('flip-cam-btn').addEventListener('click', async () => {
+      const oldTrack = state.localStream?.getVideoTracks()[0];
+      if (!oldTrack) return;
+      state.facingMode = state.facingMode === 'user' ? 'environment' : 'user';
+      try {
+        const newStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: state.facingMode } });
+        const newTrack = newStream.getVideoTracks()[0];
+        state.localStream.removeTrack(oldTrack);
+        oldTrack.stop();
+        state.localStream.addTrack(newTrack);
+        $('local-video').srcObject = state.localStream;
+        const sender = state.pc?.getSenders().find(s => s.track?.kind === 'video');
+        if (sender) await sender.replaceTrack(newTrack);
+        for (const [, entry] of state.groupPeers) {
+          const gs = entry.pc.getSenders().find(s => s.track?.kind === 'video');
+          if (gs) await gs.replaceTrack(newTrack);
+        }
+      } catch (err) {
+        alert('Camera switch unavailable: ' + err.message);
+      }
+    });
+
+    // Screen Share
+    $('share-screen-btn').addEventListener('click', async () => {
+      if (state.screenStream) {
+        state.screenStream.getTracks().forEach(t => t.stop());
+        state.screenStream = null;
+        $('share-screen-btn').style.opacity = '1';
+        return;
+      }
+      try {
+        const scr = await navigator.mediaDevices.getDisplayMedia({ video: true });
+        state.screenStream = scr;
+        const scrTrack = scr.getVideoTracks()[0];
+        $('share-screen-btn').style.opacity = '0.5';
+        const sender = state.pc?.getSenders().find(s => s.track?.kind === 'video');
+        if (sender) await sender.replaceTrack(scrTrack);
+        for (const [, entry] of state.groupPeers) {
+          const gs = entry.pc.getSenders().find(s => s.track?.kind === 'video');
+          if (gs) await gs.replaceTrack(scrTrack);
+        }
+        scrTrack.onended = async () => {
+          state.screenStream = null;
+          $('share-screen-btn').style.opacity = '1';
+          const camTrack = state.localStream?.getVideoTracks()[0];
+          if (camTrack && sender) await sender.replaceTrack(camTrack);
+        };
+      } catch (err) {
+        alert('Screen share cancelled or unavailable: ' + err.message);
+      }
+    });
+
+    // Local Call Recording
+    $('record-call-btn').addEventListener('click', () => {
+      if (state.callRecorder && state.callRecorder.state !== 'inactive') {
+        state.callRecorder.stop();
+        $('record-call-btn').style.opacity = '1';
+        return;
+      }
+      const stream = $('remote-video').srcObject || state.localStream;
+      if (!stream) return;
+      try {
+        const rec = new MediaRecorder(stream);
+        state.callRecorder = rec;
+        state.callRecChunks = [];
+        rec.ondataavailable = (e) => { if (e.data.size > 0) state.callRecChunks.push(e.data); };
+        rec.onstop = () => {
+          const blob = new Blob(state.callRecChunks, { type: 'video/webm' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `cipherchat-call-${Date.now()}.webm`;
+          a.click();
+          URL.revokeObjectURL(url);
+        };
+        rec.start();
+        $('record-call-btn').style.opacity = '0.5';
+      } catch (err) {
+        alert('Call recording unavailable: ' + err.message);
+      }
     });
   }
 

@@ -202,6 +202,7 @@
             <button id="block-peer-btn" class="icon-btn" title="Block / Unblock User">🚫</button>
             <button id="voice-call-btn" class="icon-btn" title="Encrypted Voice Call">📞</button>
             <button id="video-call-btn" class="icon-btn" title="Encrypted Video Call">📹</button>
+            <button id="group-info-btn" class="icon-btn hidden" title="Group Members &amp; Info">👥</button>
             <button id="safety-info-btn" class="icon-btn" title="Verify Encryption Keys">🛡️</button>
           </div>
         </header>
@@ -335,6 +336,30 @@
         <button class="icon-btn close-modal" data-modal="media-gallery-modal">✕</button>
       </div>
       <div id="media-gallery-grid" class="modal-body" style="max-height:420px;overflow-y:auto;"></div>
+    </div>
+  </div>
+
+  <!-- GROUP INFO & MEMBERS MODAL -->
+  <div id="group-info-modal" class="modal hidden">
+    <div class="modal-card appearance-card">
+      <div class="modal-header">
+        <h3 id="group-info-title">👥 Group Info</h3>
+        <button class="icon-btn close-modal" data-modal="group-info-modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="setting-section">
+          <label class="setting-label">Members</label>
+          <div id="group-info-members" style="max-height:180px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;"></div>
+        </div>
+        <div class="setting-section">
+          <label class="setting-label">Add Contact to Group</label>
+          <div style="display:flex;gap:8px;">
+            <select id="group-add-select" style="flex:1;"></select>
+            <button type="button" id="group-add-member-btn" class="btn-primary">Add</button>
+          </div>
+        </div>
+        <button type="button" id="leave-group-btn" class="btn-secondary" style="border-color:var(--danger);color:#f87171;">🚪 Leave Group</button>
+      </div>
     </div>
   </div>
 
@@ -473,9 +498,13 @@
         <strong id="call-peer-name">Peer</strong>
         <span id="call-state-label" class="call-state">Connecting...</span>
       </div>
-      <span class="e2ee-pill">🔒 DTLS-SRTP Encrypted</span>
+      <div style="display:flex;align-items:center;gap:10px;">
+        <span class="e2ee-pill">🔒 DTLS-SRTP Encrypted</span>
+        <button id="minimize-call-btn" class="icon-btn" title="Minimize Call">🗕</button>
+      </div>
     </div>
     <div class="video-stage">
+      <div id="conference-grid" class="conference-grid hidden"></div>
       <video id="remote-video" autoplay playsinline></video>
       <video id="local-video" autoplay playsinline muted></video>
       <div id="audio-only-avatar" class="audio-call-avatar hidden">
@@ -483,9 +512,21 @@
       </div>
     </div>
     <div class="call-controls">
-      <button id="toggle-mic-btn" class="ctrl-btn" title="Mute/Unmute">🎙️</button>
-      <button id="toggle-cam-btn" class="ctrl-btn" title="Camera On/Off">📹</button>
+      <button id="toggle-mic-btn" class="ctrl-btn" title="Mute / Unmute">🎙️</button>
+      <button id="toggle-cam-btn" class="ctrl-btn" title="Camera On / Off (Upgrade to Video)">📹</button>
+      <button id="flip-cam-btn" class="ctrl-btn" title="Switch Front / Back Camera">🔄</button>
+      <button id="share-screen-btn" class="ctrl-btn" title="Share Screen">🖥️</button>
+      <button id="record-call-btn" class="ctrl-btn" title="Record Call Locally">⏺️</button>
       <button id="hangup-call-btn" class="ctrl-btn hangup" title="End Call">📵</button>
+    </div>
+  </div>
+
+  <!-- FLOATING MINI CALL BAR -->
+  <div id="mini-call-bar" class="mini-call-bar hidden">
+    <span id="mini-call-label">📞 Call in progress...</span>
+    <div style="display:flex;gap:6px;">
+      <button id="expand-call-btn" class="btn-primary" style="padding:6px 12px;font-size:12px;">Expand</button>
+      <button id="mini-hangup-btn" class="call-btn decline" style="padding:6px 12px;font-size:12px;">End</button>
     </div>
   </div>
 

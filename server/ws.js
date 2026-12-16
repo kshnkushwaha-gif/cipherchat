@@ -306,12 +306,14 @@ function setupWebSocket(server) {
         case 'group:call-join': {
           const { groupId, callType } = msg;
           if (!groupId) return;
+          const group = db.prepare('SELECT name FROM groups WHERE id = ?').get(groupId);
           const members = db.prepare('SELECT user_id FROM group_members WHERE group_id = ?').all(groupId);
           for (const m of members) {
             if (m.user_id !== userId) {
               sendToUser(m.user_id, {
                 type: 'group:call-join',
                 groupId,
+                groupName: group ? group.name : 'Group Call',
                 fromUser: { id: user.id, display_name: user.display_name, avatar_color: user.avatar_color },
                 callType: callType === 'video' ? 'video' : 'audio'
               });
@@ -320,10 +322,28 @@ function setupWebSocket(server) {
           break;
         }
 
+        case 'group:call-leave': {
+          const { groupId } = msg;
+          if (!groupId) return;
+          const members = db.prepare('SELECT user_id FROM group_members WHERE group_id = ?').all(groupId);
+          for (const m of members) {
+            if (m.user_id !== userId) {
+              sendToUser(m.user_id, { type: 'group:call-leave', groupId, fromUserId: userId });
+            }
+          }
+          break;
+        }
+
         case 'group:call-signal': {
           const { targetUserId, groupId, signal } = msg;
           if (!targetUserId || !signal) return;
-          sendToUser(targetUserId, { type: 'group:call-signal', groupId, fromUserId: userId, signal });
+          sendToUser(targetUserId, {
+            type: 'group:call-signal',
+            groupId,
+            fromUserId: userId,
+            fromUserName: user.display_name,
+            signal
+          });
           break;
         }
 

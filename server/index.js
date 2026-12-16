@@ -414,6 +414,46 @@ app.get('/api/groups', requireAuth, (req, res) => {
   res.json({ groups });
 });
 
+app.get('/api/groups/:groupId', requireAuth, (req, res) => {
+  const member = db.prepare('SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?').get(req.params.groupId, req.user.id);
+  if (!member) return res.status(403).json({ error: 'Not a member of this group.' });
+
+  const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(req.params.groupId);
+  const members = db.prepare(`
+    SELECT u.id, u.display_name, u.phone, u.email, u.avatar_color, gm.joined_at
+    FROM group_members gm
+    JOIN users u ON u.id = gm.user_id
+    WHERE gm.group_id = ?
+    ORDER BY gm.joined_at ASC
+  `).all(req.params.groupId);
+
+  res.json({ group, members: members.map(m => ({ ...m, online: isUserOnline(m.id) })) });
+});
+
+app.post('/api/groups/:groupId/members', requireAuth, (req, res) => {
+  const member = db.prepare('SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?').get(req.params.groupId, req.user.id);
+  if (!member) return res.status(403).json({ error: 'Not a member of this group.' });
+
+  const ids = Array.isArray(req.body.memberIds) ? req.body.memberIds : [];
+  const now = Date.now();
+  let added = 0;
+  for (const uid of ids) {
+    const info = db.prepare('INSERT OR IGNORE INTO group_members (group_id, user_id, joined_at) VALUES (?, ?, ?)').run(req.params.groupId, uid, now);
+    added += info.changes;
+  }
+  res.json({ added });
+});
+
+app.delete('/api/groups/:groupId/members/:userId', requireAuth, (req, res) => {
+  const group = db.prepare('SELECT creator_id FROM groups WHERE id = ?').get(req.params.groupId);
+  if (!group) return res.status(404).json({ error: 'Group not found.' });
+  if (req.params.userId !== req.user.id && group.creator_id !== req.user.id) {
+    return res.status(403).json({ error: 'Only the group creator can remove other members.' });
+  }
+  const info = db.prepare('DELETE FROM group_members WHERE group_id = ? AND user_id = ?').run(req.params.groupId, req.params.userId);
+  res.json({ removed: info.changes > 0 });
+});
+
 app.get('/api/groups/:groupId/messages', requireAuth, (req, res) => {
   const member = db.prepare('SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?').get(req.params.groupId, req.user.id);
   if (!member) return res.status(403).json({ error: 'Not a member of this group.' });
