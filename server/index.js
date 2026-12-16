@@ -406,6 +406,34 @@ app.get('/api/groups/:groupId/messages', requireAuth, (req, res) => {
   res.json({ messages });
 });
 
+// --- 24h Status / Stories ---
+app.get('/api/statuses', requireAuth, (req, res) => {
+  const now = Date.now();
+  db.prepare('DELETE FROM statuses WHERE expires_at <= ?').run(now);
+  const rows = db.prepare(`
+    SELECT s.*, u.display_name, u.avatar_color
+    FROM statuses s
+    JOIN users u ON u.id = s.user_id
+    ORDER BY s.created_at DESC
+    LIMIT 50
+  `).all();
+  res.json({ statuses: rows });
+});
+
+app.post('/api/statuses', requireAuth, (req, res) => {
+  const content = (req.body.content || '').trim().slice(0, 280);
+  if (!content) return res.status(400).json({ error: 'Status text is required.' });
+  const bgColor = req.body.bgColor || '#005c4b';
+  const now = Date.now();
+  const expiresAt = now + 24 * 60 * 60 * 1000;
+  const id = uuidv4();
+  db.prepare(`
+    INSERT INTO statuses (id, user_id, content, bg_color, expires_at, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(id, req.user.id, content, bgColor, expiresAt, now);
+  res.json({ status: { id, user_id: req.user.id, content, bg_color: bgColor, expires_at: expiresAt, created_at: now } });
+});
+
 // --- Call History ---
 app.get('/api/calls', requireAuth, (req, res) => {
   const calls = db.prepare(`
@@ -504,6 +532,10 @@ app.get('/api/messages/:peerId', requireAuth, (req, res) => {
   const me = req.user.id;
   const peerId = req.params.peerId;
   const limit = Math.min(Number(req.query.limit) || 100, 300);
+  const now = Date.now();
+
+  // Prune expired disappearing messages
+  db.prepare('DELETE FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?').run(now);
 
   const rows = db.prepare(`
     SELECT * FROM messages

@@ -132,6 +132,16 @@ db.exec(`
     status TEXT NOT NULL,
     created_at INTEGER NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS statuses (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    content TEXT NOT NULL,
+    bg_color TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id)
+  );
 `);
 
 // Safe migrations for existing databases created in earlier step
@@ -165,6 +175,11 @@ if (!userCols.includes('email') || phoneNotNull) {
 const finalCols = db.prepare('PRAGMA table_info(users)').all().map(c => c.name);
 if (!finalCols.includes('totp_secret')) {
   db.exec('ALTER TABLE users ADD COLUMN totp_secret TEXT;');
+}
+
+const msgCols = db.prepare('PRAGMA table_info(messages)').all().map(c => c.name);
+if (!msgCols.includes('expires_at')) {
+  db.exec('ALTER TABLE messages ADD COLUMN expires_at INTEGER;');
 }
 
 module.exports = { db, uploadsDir };

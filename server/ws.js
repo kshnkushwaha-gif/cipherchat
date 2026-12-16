@@ -99,19 +99,20 @@ function setupWebSocket(server) {
 
       switch (msg.type) {
         case 'chat:send': {
-          const { clientMsgId, recipientId, msgType, ciphertext, iv, fileId, replyToId } = msg;
+          const { clientMsgId, recipientId, msgType, ciphertext, iv, fileId, replyToId, expiresInMs } = msg;
           if (!recipientId || !ciphertext || !iv) return;
 
           const id = uuidv4();
           const createdAt = Date.now();
+          const expiresAt = expiresInMs && Number(expiresInMs) > 0 ? createdAt + Number(expiresInMs) : null;
           const isBot = recipientId === BOT_ID;
           const recipientOnline = isBot || isUserOnline(recipientId);
           const status = isBot ? 'read' : (recipientOnline ? 'delivered' : 'sent');
 
           db.prepare(`
-            INSERT INTO messages (id, sender_id, recipient_id, msg_type, ciphertext, iv, file_id, reply_to_id, reactions, status, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?)
-          `).run(id, userId, recipientId, msgType || 'text', ciphertext, iv, fileId || null, replyToId || null, status, createdAt);
+            INSERT INTO messages (id, sender_id, recipient_id, msg_type, ciphertext, iv, file_id, reply_to_id, reactions, status, created_at, expires_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?)
+          `).run(id, userId, recipientId, msgType || 'text', ciphertext, iv, fileId || null, replyToId || null, status, createdAt, expiresAt);
 
           const saved = {
             id,
@@ -125,7 +126,8 @@ function setupWebSocket(server) {
             reply_to_id: replyToId || null,
             reactions: {},
             status,
-            created_at: createdAt
+            created_at: createdAt,
+            expires_at: expiresAt
           };
 
           // Acknowledge to sender (all tabs)

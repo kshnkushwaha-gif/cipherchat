@@ -625,8 +625,10 @@
   function renderMessages() {
     const feed = $('message-feed');
     feed.innerHTML = '';
+    const searchFilter = ($('in-chat-search-input')?.value || '').trim().toLowerCase();
 
     for (const m of state.messages) {
+      if (searchFilter && !(m.plaintext || '').toLowerCase().includes(searchFilter)) continue;
       const isOut = m.sender_id === state.user.id;
       const row = document.createElement('div');
       row.className = `msg-row ${isOut ? 'out' : 'in'}`;
@@ -655,6 +657,7 @@
       const ticks = isOut
         ? `<span class="msg-ticks ${m.status === 'read' ? 'read' : ''}">${m.status === 'sent' ? '✓' : '✓✓'}</span>`
         : '';
+      const timerBadge = m.expires_at ? '<span title="Disappearing Message">⏱️</span>' : '';
 
       // Reactions
       const reactionEntries = Object.values(m.reactions || {});
@@ -679,6 +682,7 @@
           ${quoteHtml}
           ${bodyHtml}
           <div class="msg-footer">
+            ${timerBadge}
             <span>${formatTime(m.created_at)}</span>
             ${ticks}
           </div>
@@ -808,6 +812,7 @@
     renderMessages();
     scrollToBottom();
 
+    const expiresInMs = Number($('disappear-select')?.value || 0);
     wsSend({
       type: 'chat:send',
       clientMsgId,
@@ -815,7 +820,8 @@
       msgType: 'text',
       ciphertext,
       iv,
-      replyToId
+      replyToId,
+      expiresInMs: expiresInMs > 0 ? expiresInMs : undefined
     });
     wsSend({ type: 'chat:typing', recipientId: state.activePeer.id, isTyping: false });
   }
@@ -1133,8 +1139,102 @@
     renderCat(categories[0]);
   }
 
+  // --- Sidebar Tabs: Chats / Status / Calls ---
+  async function loadStatuses() {
+    const list = $('status-list');
+    try {
+      const { statuses } = await api('/api/statuses');
+      if (!statuses.length) {
+        list.innerHTML = '<div style="font-size:12px;color:var(--text-secondary);text-align:center;padding:16px;">No status updates in the last 24h. Post one above!</div>';
+        return;
+      }
+      list.innerHTML = statuses.map(s => `
+        <div style="background:${s.bg_color};color:#fff;padding:12px;border-radius:12px;">
+          <div style="display:flex;justify-content:space-between;font-size:11px;opacity:0.85;margin-bottom:4px;">
+            <strong>${escapeHtml(s.display_name)}</strong>
+            <span>${formatTime(s.created_at)}</span>
+          </div>
+          <div style="font-size:14px;">${escapeHtml(s.content)}</div>
+        </div>
+      `).join('');
+    } catch { /* ignore */ }
+  }
+
+  async function loadCallHistory() {
+    const list = $('calls-list');
+    try {
+      const { calls } = await api('/api/calls');
+      if (!calls.length) {
+        list.innerHTML = '<div style="font-size:12px;color:var(--text-secondary);text-align:center;padding:16px;">No voice or video calls yet.</div>';
+        return;
+      }
+      list.innerHTML = calls.map(c => {
+        const isOut = c.caller_id === state.user.id;
+        const peerName = isOut ? (c.callee_name || 'Unknown') : (c.caller_name || 'Unknown');
+        return `
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:10px;background:var(--bg-input);border-radius:10px;">
+            <div>
+              <div style="font-size:13px;font-weight:600;">${c.call_type === 'video' ? '📹' : '📞'} ${escapeHtml(peerName)}</div>
+              <div style="font-size:11px;color:var(--text-secondary);">${isOut ? '↗️ Outgoing' : '↙️ Incoming'} • ${formatTime(c.created_at)}</div>
+            </div>
+            <span style="font-size:11px;color:var(--accent);">${escapeHtml(c.status)}</span>
+          </div>
+        `;
+      }).join('');
+    } catch { /* ignore */ }
+  }
+
   // --- Event Bindings ---
   function bindEvents() {
+    document.querySelectorAll('#sidebar-tabs .seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const tab = btn.dataset.tab;
+        document.querySelectorAll('#sidebar-tabs .seg-btn').forEach(b => b.classList.toggle('active', b === btn));
+        $('chats-search-wrap').classList.toggle('hidden', tab !== 'chats');
+        $('conversation-list').classList.toggle('hidden', tab !== 'chats');
+        $('status-panel').classList.toggle('hidden', tab !== 'status');
+        $('calls-panel').classList.toggle('hidden', tab !== 'calls');
+        if (tab === 'status') loadStatuses();
+        if (tab === 'calls') loadCallHistory();
+      });
+    });
+
+    $('post-status-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const content = $('status-input').value.trim();
+      if (!content) return;
+      await api('/api/statuses', { method: 'POST', body: { content } });
+      $('status-input').value = '';
+      loadStatuses();
+    });
+
+    $('in-chat-search-btn').addEventListener('click', () => {
+      $('in-chat-search-bar').classList.toggle('hidden');
+      $('in-chat-search-input').focus();
+    });
+    $('close-in-chat-search').addEventListener('click', () => {
+      $('in-chat-search-input').value = '';
+      $('in-chat-search-bar').classList.add('hidden');
+      renderMessages();
+    });
+    $('in-chat-search-input').addEventListener('input', renderMessages);
+
+    $('media-gallery-btn').addEventListener('click', () => {
+      const grid = $('media-gallery-grid');
+      const mediaMsgs = state.messages.filter(m => m.file_id);
+      if (!mediaMsgs.length) {
+        grid.innerHTML = '<div style="font-size:13px;color:var(--text-secondary);text-align:center;padding:20px;">No photos, voice notes, or documents shared in this chat yet.</div>';
+      } else {
+        grid.innerHTML = mediaMsgs.map(m => `
+          <div style="padding:10px;background:var(--bg-input);border-radius:10px;font-size:13px;">
+            <div style="font-weight:600;margin-bottom:4px;">${m.msg_type === 'image' ? '📷 Photo' : m.msg_type === 'audio' ? '🎙️ Voice Note' : '📄 Document'} • ${formatTime(m.created_at)}</div>
+            <div class="media-slot" data-file-id="${m.file_id}" data-kind="${m.msg_type}">Decrypting...</div>
+          </div>
+        `).join('');
+        grid.querySelectorAll('.media-slot').forEach(hydrateEncryptedMedia);
+      }
+      $('media-gallery-modal').classList.remove('hidden');
+    });
     $('logout-btn').addEventListener('click', logout);
     $('chat-search').addEventListener('input', renderConversations);
 

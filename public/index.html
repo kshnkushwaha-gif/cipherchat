@@ -117,11 +117,29 @@
         </div>
       </header>
 
-      <div class="search-bar">
+      <div class="segmented-control" id="sidebar-tabs" style="margin:8px 12px 0;">
+        <button type="button" class="seg-btn active" data-tab="chats">💬 Chats</button>
+        <button type="button" class="seg-btn" data-tab="status">⭕ Status</button>
+        <button type="button" class="seg-btn" data-tab="calls">📞 Calls</button>
+      </div>
+
+      <div class="search-bar" id="chats-search-wrap">
         <input id="chat-search" type="search" placeholder="Search conversations..." />
       </div>
 
       <div id="conversation-list" class="conversation-list"></div>
+
+      <div id="status-panel" class="conversation-list hidden" style="padding:12px;">
+        <form id="post-status-form" style="display:flex;gap:6px;margin-bottom:12px;">
+          <input id="status-input" type="text" maxlength="280" placeholder="Share a 24h status update..." style="flex:1;padding:8px 12px;font-size:13px;" required />
+          <button type="submit" class="btn-primary" style="padding:8px 12px;">Post</button>
+        </form>
+        <div id="status-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+      </div>
+
+      <div id="calls-panel" class="conversation-list hidden" style="padding:12px;">
+        <div id="calls-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+      </div>
     </aside>
 
     <!-- CHAT AREA -->
@@ -152,12 +170,24 @@
             </div>
           </div>
           <div class="chat-header-actions">
+            <select id="disappear-select" title="Disappearing Messages Timer" style="padding:4px 8px;font-size:11px;border-radius:999px;">
+              <option value="0">⏱️ Off</option>
+              <option value="86400000">⏱️ 24h</option>
+              <option value="604800000">⏱️ 7d</option>
+            </select>
+            <button id="in-chat-search-btn" class="icon-btn" title="Search in Chat">🔍</button>
+            <button id="media-gallery-btn" class="icon-btn" title="Shared Media &amp; Docs">🖼️</button>
             <button id="export-wipe-btn" class="icon-btn" title="Save Locally &amp; Wipe Server Trace">💾</button>
             <button id="voice-call-btn" class="icon-btn" title="Encrypted Voice Call">📞</button>
             <button id="video-call-btn" class="icon-btn" title="Encrypted Video Call">📹</button>
             <button id="safety-info-btn" class="icon-btn" title="Verify Encryption Keys">🛡️</button>
           </div>
         </header>
+
+        <div id="in-chat-search-bar" class="search-bar hidden" style="display:flex;gap:8px;align-items:center;background:var(--bg-header);">
+          <input id="in-chat-search-input" type="search" placeholder="Search messages in this chat..." style="flex:1;" />
+          <button id="close-in-chat-search" class="icon-btn">✕</button>
+        </div>
 
         <div id="message-feed" class="message-feed"></div>
 
@@ -249,6 +279,17 @@
         </p>
         <div id="safety-number-grid" class="safety-number-grid"></div>
       </div>
+    </div>
+  </div>
+
+  <!-- SHARED MEDIA & DOCS GALLERY MODAL -->
+  <div id="media-gallery-modal" class="modal hidden">
+    <div class="modal-card appearance-card">
+      <div class="modal-header">
+        <h3>🖼️ Shared Media, Voice &amp; Docs</h3>
+        <button class="icon-btn close-modal" data-modal="media-gallery-modal">✕</button>
+      </div>
+      <div id="media-gallery-grid" class="modal-body" style="max-height:420px;overflow-y:auto;"></div>
     </div>
   </div>
 
