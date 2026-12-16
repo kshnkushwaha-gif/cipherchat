@@ -271,6 +271,7 @@
       });
       pendingTarget = res.email;
       pendingAuthMode = 'email';
+      $('otp-channel-label').textContent = 'email';
       $('otp-target-phone').textContent = pendingTarget;
       if (res.devCode) {
         $('dev-otp-hint').textContent = `Free Local Dev Code: ${res.devCode}`;
@@ -306,6 +307,7 @@
       });
       pendingTarget = res.phone;
       pendingAuthMode = 'phone';
+      $('otp-channel-label').textContent = 'SMS';
       $('otp-target-phone').textContent = pendingTarget;
       if (res.devCode) {
         $('dev-otp-hint').textContent = `Free Local Dev Code: ${res.devCode}`;
@@ -392,6 +394,7 @@
               existing.id = m.id;
               existing.status = m.status;
               existing.created_at = m.created_at;
+              savePlainCache(m.id, existing.plaintext);
               renderMessages();
             } else {
               await appendIncomingOrSavedMessage(m, state.activePeer);
@@ -487,6 +490,34 @@
     return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
   }
 
+  function getPlainCache() {
+    if (!state.user) return {};
+    try {
+      return JSON.parse(localStorage.getItem(`cipherchat_plain_${state.user.id}`) || '{}');
+    } catch { return {}; }
+  }
+
+  function savePlainCache(msgId, plaintext) {
+    if (!state.user || !msgId || !plaintext) return;
+    const cache = getPlainCache();
+    cache[msgId] = plaintext;
+    const keys = Object.keys(cache);
+    if (keys.length > 500) {
+      for (const k of keys.slice(0, keys.length - 500)) delete cache[k];
+    }
+    localStorage.setItem(`cipherchat_plain_${state.user.id}`, JSON.stringify(cache));
+  }
+
+  async function safeDecrypt(keyEntry, ciphertext, iv, msgId) {
+    const plain = await CipherCrypto.decryptText(keyEntry, ciphertext, iv);
+    if (plain !== null) {
+      if (msgId) savePlainCache(msgId, plain);
+      return plain;
+    }
+    const cached = msgId ? getPlainCache()[msgId] : null;
+    return cached || '🔒 [Encrypted with a previous session key]';
+  }
+
   // --- Conversations & Messages ---
   async function loadConversations() {
     try {
@@ -513,7 +544,7 @@
         if (c.lastMessage) {
           const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyStr, c.peer.public_key);
           if (c.lastMessage.msg_type === 'text') {
-            c.lastPreview = await CipherCrypto.decryptText(aesKey, c.lastMessage.ciphertext, c.lastMessage.iv);
+            c.lastPreview = await safeDecrypt(aesKey, c.lastMessage.ciphertext, c.lastMessage.iv, c.lastMessage.id);
           } else if (c.lastMessage.msg_type === 'audio') {
             c.lastPreview = '🎙️ Voice note';
           } else if (c.lastMessage.msg_type === 'image') {
@@ -619,7 +650,7 @@
 
     const decrypted = [];
     for (const m of messages) {
-      const plain = await CipherCrypto.decryptText(aesKey, m.ciphertext, m.iv);
+      const plain = await safeDecrypt(aesKey, m.ciphertext, m.iv, m.id);
       decrypted.push({ ...m, plaintext: plain });
     }
     state.messages = decrypted;
@@ -660,7 +691,7 @@
 
   async function appendIncomingOrSavedMessage(m, peer) {
     const aesKey = await CipherCrypto.deriveSharedAesKey(state.keys.privateKeyStr, peer.public_key);
-    const plaintext = await CipherCrypto.decryptText(aesKey, m.ciphertext, m.iv);
+    const plaintext = await safeDecrypt(aesKey, m.ciphertext, m.iv, m.id);
     state.messages.push({ ...m, plaintext });
     renderMessages();
     scrollToBottom();

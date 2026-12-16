@@ -177,7 +177,7 @@ const CipherCrypto = (() => {
       const plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, aesKey, cipherBuf);
       return new TextDecoder().decode(plainBuf);
     } catch {
-      return '[Unable to decrypt — key changed or corrupted]';
+      return null;
     }
   }
 

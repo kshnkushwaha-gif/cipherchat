@@ -94,7 +94,7 @@
 
       <!-- Step 2: OTP + Profile -->
       <form id="otp-form" class="auth-form hidden">
-        <p class="otp-sent-note">Enter the 6-digit SMS code sent to <strong id="otp-target-phone"></strong></p>
+        <p class="otp-sent-note">Enter the 6-digit <span id="otp-channel-label">verification</span> code for <strong id="otp-target-phone"></strong></p>
         <div id="dev-otp-hint" class="banner-info hidden"></div>
         <label for="otp-code">Verification Code</label>
         <input id="otp-code" type="text" inputmode="numeric" maxlength="6" placeholder="123456" required />
