@@ -108,6 +108,9 @@
     applyAppearance();
     initEmojiPicker();
     bindEvents();
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
 
     // Handle OAuth redirect token or ?invite=...
     const params = new URLSearchParams(location.search);
@@ -688,6 +691,9 @@
       c.peer.phone.includes(query)
     );
 
+    const totalUnread = state.conversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
+    document.title = totalUnread > 0 ? `(${totalUnread}) CipherChat` : 'CipherChat — End-to-End Encrypted Messaging';
+
     if (filtered.length === 0 && state.groups.length === 0) {
       list.innerHTML = `<div style="padding:24px;text-align:center;color:var(--text-secondary);font-size:13px;">No conversations yet. Click 💬 to start an encrypted chat.</div>`;
       return;
@@ -925,6 +931,21 @@
         </div>
         ${reactionsHtml}
       `;
+
+      // Swipe-to-Reply on mobile touchscreens
+      let touchStartX = 0;
+      row.addEventListener('touchstart', (e) => { touchStartX = e.touches[0].clientX; }, { passive: true });
+      row.addEventListener('touchend', (e) => {
+        const dx = e.changedTouches[0].clientX - touchStartX;
+        if (dx > 55 && !m.deleted_at) {
+          state.replyTo = m;
+          state.editingMsgId = null;
+          $('reply-author').textContent = m.sender_id === state.user.id ? 'You' : (state.activePeer?.display_name || m.sender_name || 'Message');
+          $('reply-snippet').textContent = (m.plaintext || '').slice(0, 80);
+          $('reply-bar').classList.remove('hidden');
+          $('message-input').focus();
+        }
+      }, { passive: true });
 
       feed.appendChild(row);
     }
@@ -1813,6 +1834,24 @@
       const msgType = file.type.startsWith('image/') ? 'image' : (file.type.startsWith('video/') ? 'video' : 'file');
       await sendEncryptedFile(file, msgType, file.name, file.type);
       e.target.value = '';
+    });
+
+    // Drag-and-Drop Encrypted File Upload
+    const chatArea = $('active-chat');
+    chatArea.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      chatArea.style.outline = '2px dashed var(--accent)';
+    });
+    chatArea.addEventListener('dragleave', () => {
+      chatArea.style.outline = 'none';
+    });
+    chatArea.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      chatArea.style.outline = 'none';
+      const file = e.dataTransfer?.files?.[0];
+      if (!file || (!state.activePeer && !state.activeGroup)) return;
+      const msgType = file.type.startsWith('image/') ? 'image' : (file.type.startsWith('video/') ? 'video' : 'file');
+      await sendEncryptedFile(file, msgType, file.name, file.type);
     });
 
     $('record-voice-btn').addEventListener('click', startVoiceRecording);
